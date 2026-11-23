@@ -1077,6 +1077,7 @@ if (document.readyState === 'loading') {
 
 /********** Modal to ADD / EDIT Guest Details **********/
 let bootstrapFormModalInstance = null;
+let duplicatePromptDisabledStates = null;
 
 function getModalInstance() {
     const modalEl = document.getElementById('guestFormModal');
@@ -1191,10 +1192,38 @@ function dispatchDirectWhatsApp(templateType) {
     window.open(waUrl, '_blank');
 }
 
+function restoreDuplicatePromptFormControls() {
+    if (!duplicatePromptDisabledStates) return;
+
+    duplicatePromptDisabledStates.forEach(state => {
+        state.element.disabled = state.disabled;
+    });
+    duplicatePromptDisabledStates = null;
+}
+
+function resetGuestFormAlerts() {
+    restoreDuplicatePromptFormControls();
+
+    const formAlert = document.getElementById('formAlertContainer');
+    if (formAlert) {
+        formAlert.style.display = 'none';
+        formAlert.className = "alert alert-warning p-2 mb-3 small";
+        formAlert.replaceChildren();
+    }
+
+    const availabilityAlert = document.getElementById('dateAvailabilityAlert');
+    if (availabilityAlert) {
+        availabilityAlert.className = "mt-1 d-none";
+        availabilityAlert.removeAttribute('style');
+        availabilityAlert.replaceChildren();
+    }
+}
+
 /**
  * Configure UI context for fresh record creation path
  */
 function openAddModal() {
+    resetGuestFormAlerts();
     document.getElementById('guestCrudForm').reset();
     document.getElementById('formMode').value = "ADD";
     document.getElementById('formRowIndex').value = "";
@@ -1224,13 +1253,7 @@ function openEditModal(guestObj) {
     // 1. Initial Entry Diagnostics
     console.log(">>> 🔓 [MODAL OPEN] Triggered. Raw guest data received from card:", guestObj);
 
-    // Reset inline error alerts if any exist from previous validation checks
-    const alertBanner = document.getElementById('formAlertContainer');
-    if (alertBanner) {
-        alertBanner.style.display = 'none';
-        alertBanner.innerHTML = '';
-    }
-
+    resetGuestFormAlerts();
     document.getElementById('guestCrudForm').reset();
     document.getElementById('formMode').value = "EDIT";
     
@@ -1337,7 +1360,6 @@ function openEditModal(guestObj) {
 function handleFormSubmit(e) {
     e.preventDefault();
     
-    const submitBtn = document.getElementById('formSubmitBtn');
     const alertBanner = document.getElementById('formAlertContainer');
     const nameInput = document.getElementById('inputName');
      
@@ -1351,9 +1373,6 @@ function handleFormSubmit(e) {
         alert("Please select a valid Check-In Date before submitting.");
         return false;
     }
-
-    submitBtn.disabled = true;
-    submitBtn.innerText = "Processing Booking...";
 
     const mode = document.getElementById('formMode').value;
     const rowIdx = document.getElementById('formRowIndex').value;
@@ -1401,9 +1420,31 @@ function handleFormSubmit(e) {
     };
 
     console.log(`>>> 🚀 [CRUD DISPATCH] Mode: [${mode}] | Res ID: [${reservationIdVal}] | Year Target: [${activeYear}]`);
-    
+
+    submitGuestPayload(payload, false);
+}
+
+/**
+ * Submits a guest record and handles an explicit duplicate confirmation retry.
+ */
+function submitGuestPayload(payload, allowDuplicate) {
+    const submitBtn = document.getElementById('formSubmitBtn');
+    const alertBanner = document.getElementById('formAlertContainer');
+    const mode = payload.mode;
+    const requestPayload = Object.assign({}, payload, { allowDuplicate: allowDuplicate });
+
+    submitBtn.disabled = true;
+    submitBtn.innerText = "Processing Booking...";
+
     google.script.run
         .withSuccessHandler(function(response) {
+            if (response && response.status === "DUPLICATE") {
+                submitBtn.disabled = false;
+                submitBtn.innerText = (mode === "EDIT") ? "Update Booking" : "Save Booking";
+                showDuplicateBookingConfirmation(payload, response.existing || {});
+                return;
+            }
+
             console.log(`>>> ✅ [CRUD TRANSACTION SUCCESS] Backend Response: "${response}"`);
             submitBtn.disabled = false;
             submitBtn.innerText = (mode === "EDIT") ? "Update Booking" : "Save Booking";
@@ -1418,23 +1459,91 @@ function handleFormSubmit(e) {
 
             if (err.message && err.message.includes("Duplicate Entry Blocked")) {
                 if (alertBanner) {
-                    alertBanner.innerHTML = `<strong>⚠️ Reservation Conflict:</strong> This guest name is already registered for this date. Please check your duplicates.`;
+                    alertBanner.textContent = err.message;
                     alertBanner.style.display = 'block';
-                    alertBanner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                }
-                
-                if (nameInput) {
-                    nameInput.focus();
-                    nameInput.select();
                 }
             } else {
                 if (alertBanner) {
-                    alertBanner.innerHTML = `<strong>❌ Database Error:</strong> ${err.message}`;
+                    alertBanner.textContent = `Database Error: ${err.message}`;
                     alertBanner.style.display = 'block';
                 }
             }
         })
-        .writeGuestDataRow(mode, payload);
+        .writeGuestDataRow(mode, requestPayload);
+}
+
+/**
+ * Keeps the form open so the user can either confirm a separate booking or edit/cancel.
+ */
+function showDuplicateBookingConfirmation(payload, existing) {
+    const alertBanner = document.getElementById('formAlertContainer');
+    const form = document.getElementById('guestCrudForm');
+    if (!alertBanner || !form) return;
+
+    restoreDuplicatePromptFormControls();
+    duplicatePromptDisabledStates = Array.from(form.elements).map(element => ({
+        element: element,
+        disabled: element.disabled
+    }));
+    Array.from(form.elements).forEach(element => {
+        if (element.id !== "formSubmitBtn") element.disabled = true;
+    });
+
+    alertBanner.replaceChildren();
+    alertBanner.className = "alert alert-warning p-2 mb-3 small";
+    alertBanner.setAttribute("role", "alert");
+    alertBanner.style.display = 'block';
+
+    const message = document.createElement('div');
+    message.className = "fw-semibold";
+    message.textContent = `A booking for ${existing.name || payload.name} on ${existing.checkIn || payload.checkIn} already exists.`;
+    alertBanner.appendChild(message);
+
+    const detailParts = [];
+    if (existing.floor) detailParts.push(`${existing.floor} floor`);
+    if (existing.source) detailParts.push(existing.source);
+    if (existing.reservationId) detailParts.push(`Reservation ${existing.reservationId}`);
+
+    if (detailParts.length) {
+        const details = document.createElement('div');
+        details.className = "mt-1";
+        details.textContent = `Existing record: ${detailParts.join(" · ")}.`;
+        alertBanner.appendChild(details);
+    }
+
+    const explanation = document.createElement('div');
+    explanation.className = "mt-1";
+    explanation.textContent = "Continue only if this is a separate booking. A new reservation ID will be generated.";
+    alertBanner.appendChild(explanation);
+
+    const actions = document.createElement('div');
+    actions.className = "d-flex gap-2 mt-2";
+
+    const cancelButton = document.createElement('button');
+    cancelButton.type = "button";
+    cancelButton.className = "btn btn-sm btn-outline-secondary";
+    cancelButton.textContent = "Cancel";
+    cancelButton.addEventListener('click', function() {
+        restoreDuplicatePromptFormControls();
+        alertBanner.style.display = 'none';
+        alertBanner.replaceChildren();
+    });
+
+    const continueButton = document.createElement('button');
+    continueButton.type = "button";
+    continueButton.className = "btn btn-sm btn-warning fw-semibold";
+    continueButton.textContent = "Continue as separate booking";
+    continueButton.addEventListener('click', function() {
+        restoreDuplicatePromptFormControls();
+        alertBanner.style.display = 'none';
+        alertBanner.replaceChildren();
+        submitGuestPayload(payload, true);
+    });
+
+    actions.appendChild(cancelButton);
+    actions.appendChild(continueButton);
+    alertBanner.appendChild(actions);
+    alertBanner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 /**

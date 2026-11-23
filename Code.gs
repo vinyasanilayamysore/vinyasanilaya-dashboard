@@ -861,7 +861,7 @@ function writeGuestDataRow(mode, payload) {
   // =========================================================================
   // --- ✨ ANTI-DUPLICATE GUARDRAIL (TEXT-NORMALIZED COMPONENT MATCHING) ---
   // =========================================================================
-  if (mode !== "EDIT" && mapping.Name !== -1 && mapping.CheckIn !== -1) {
+  if (mode === "ADD" && payload.allowDuplicate !== true && mapping.Name !== -1 && mapping.CheckIn !== -1) {
     const inboundNameClean = payload.name.toString().trim().toLowerCase();
 
     let inboundMatchString = "";
@@ -890,8 +890,17 @@ function writeGuestDataRow(mode, payload) {
           const rowMatchString = `${rowYear}-${rowMonth}-${rowDay}`;
 
           if (inboundMatchString === rowMatchString) {
-            console.warn(`>>> [DUPLICATE BLOCKED] Match Found on Row ${i + 1}: ${inboundNameClean} on ${inboundMatchString}`);
-            throw new Error(`Duplicate Entry Blocked: "${payload.name}" is already registered for ${standardizedCheckInString}.`);
+            console.warn(`>>> [DUPLICATE CONFIRMATION REQUIRED] Match Found on Row ${i + 1}: ${inboundNameClean} on ${inboundMatchString}`);
+            return {
+              status: "DUPLICATE",
+              existing: {
+                name: dataRange[i][mapping.Name] || "",
+                checkIn: existingCheckInText,
+                source: mapping.Source !== -1 ? dataRange[i][mapping.Source] || "" : "",
+                floor: mapping.Floor !== -1 ? dataRange[i][mapping.Floor] || "" : "",
+                reservationId: dataRange[i][mapping.ReservationID] || ""
+              }
+            };
           }
         }
       }
@@ -941,10 +950,17 @@ function writeGuestDataRow(mode, payload) {
   let currentReservationId = "";
   if (mode === "EDIT") {
     currentReservationId = newRow[mapping.ReservationID] ? newRow[mapping.ReservationID].toString().trim() : payload.reservationId;
-  } else if (payload.reservationId && payload.reservationId.toString().trim() !== "") {
-    currentReservationId = payload.reservationId.toString().trim();
   } else {
-    currentReservationId = generateReservationIdHelper(payload.source, dParsed);
+    const existingReservationIds = new Set(
+      dataRange.slice(1)
+        .map(row => String(row[mapping.ReservationID] || "").trim().toUpperCase())
+        .filter(Boolean)
+    );
+    currentReservationId = generateUniqueReservationIdHelper(
+      payload.source,
+      dParsed,
+      existingReservationIds
+    );
   }
   newRow[mapping.ReservationID] = currentReservationId;
 
@@ -1071,6 +1087,23 @@ function generateReservationIdHelper(sourceStr, checkInDate) {
     .padStart(4, '0');
 
   return `${prefix}-${dateFormatted}-${randomHex}`;
+}
+
+/**
+ * Generates a short reservation ID and retries if it already exists in the sheet.
+ */
+function generateUniqueReservationIdHelper(sourceStr, checkInDate, existingIds) {
+  for (let attempt = 0; attempt < 1000; attempt++) {
+    const candidate = generateReservationIdHelper(sourceStr, checkInDate);
+    const normalizedCandidate = candidate.toUpperCase();
+
+    if (!existingIds.has(normalizedCandidate)) {
+      existingIds.add(normalizedCandidate);
+      return candidate;
+    }
+  }
+
+  throw new Error("Could not generate an unused reservation ID. Please try again.");
 }
 
 
