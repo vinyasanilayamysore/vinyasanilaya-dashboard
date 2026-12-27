@@ -349,8 +349,8 @@ function findGuestQIDVerified(whatsappNo) {
 }
 
 /**
- * Ensures a year tab exists in the spreadsheet, cloning formatting/headers
- * from the most recent 4-digit year sheet if it needs to be created.
+ * Ensures a year tab exists in the spreadsheet, cloning formatting,
+ * dropdown validations, and headers from the most recent 4-digit year sheet.
  */
 function getOrCreateYearSheet(ss, yearStr) {
   const cleanYear = String(yearStr).trim();
@@ -370,23 +370,16 @@ function getOrCreateYearSheet(ss, yearStr) {
       throw new Error("No template sheet available to clone.");
     }
 
+    console.log(`>>> [SYSTEM] Cloning template from [${templateSheet.getName()}]`);
+
     targetSheet = templateSheet.copyTo(ss);
     targetSheet.setName(cleanYear);
 
     const lastRow = targetSheet.getLastRow();
     const lastCol = targetSheet.getLastColumn();
     if (lastRow > 1 && lastCol > 0) {
+      // Clear only old row values so data validations, dropdown chips, and sheet styling remain
       targetSheet.getRange(2, 1, lastRow - 1, lastCol).clearContent();
-    }
-
-    const maxRows = targetSheet.getMaxRows();
-    const maxCols = targetSheet.getMaxColumns();
-    if (maxRows > 1 && maxCols > 0) {
-      targetSheet
-        .getRange(2, 1, maxRows - 1, maxCols)
-        .setBackground("#ffffff")
-        .setFontWeight("normal")
-        .setFontColor("#000000");
     }
 
     ss.setActiveSheet(targetSheet);
@@ -396,7 +389,6 @@ function getOrCreateYearSheet(ss, yearStr) {
 
   return targetSheet;
 }
-
 /**
  * Helper to resolve column indices dynamically for any target year sheet.
  */
@@ -869,16 +861,17 @@ function syncAirbnbEmails(selectedYear) {
           insertionRowIndex = 1;
         }
 
-        bookingSheet.insertFormattedBookingRow(insertionRowIndex, 1);
+        // FIXED: Use native insertRowsAfter() instead of non-existent sheet.insertFormattedBookingRow()
+        bookingSheet.insertRowsAfter(insertionRowIndex, 1);
 
-        const templateRow = insertionRowIndex === 1
-          ? (bookingSheet.getLastRow() > 2 ? 3 : 2)
-          : insertionRowIndex;
-        const templateRange = bookingSheet.getRange(templateRow, 1, 1, colMap.headers.length);
-        const targetRange = bookingSheet.getRange(insertionRowIndex + 1, 1, 1, colMap.headers.length);
-
-        templateRange.copyTo(targetRange, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+        const newRowNum = insertionRowIndex + 1;
+        const targetRange = bookingSheet.getRange(newRowNum, 1, 1, colMap.headers.length);
         targetRange.setValues([newRowData]);
+
+        // Apply dropdown validations and AirBnb/Personal pill theme
+        if (typeof applyRowThemeFromTemplate === "function") {
+          applyRowThemeFromTemplate(bookingSheet, newRowNum, colMap.headers.length, newRowData, colMap.headers);
+        }
 
         syncBookingToVinyasaCalendar(
           generatedResId,
@@ -948,7 +941,7 @@ function writeGuestDataRow(mode, payload) {
     throw new Error("Transaction Denied: Check-in Date is a mandatory field and cannot be left blank.");
   }
 
-  // CHANGED: Parse Check-in Date FIRST so we always route to the true booking year sheet
+  // Parse Check-in Date FIRST so we always route to the true booking year sheet
   const dParsed = parseDateSecurely(payload.checkIn);
   if (!dParsed) {
     throw new Error("Transaction Denied: Invalid Date format provided for Check-in Date.");
@@ -957,7 +950,7 @@ function writeGuestDataRow(mode, payload) {
   const bookingYear = dParsed.getFullYear().toString();
   const ss = SpreadsheetApp.openById(ID_GUESTS_LIST);
 
-  // CHANGED: Reuse getOrCreateYearSheet() so new tabs inherit headers & clean formatting
+  // Reuse getOrCreateYearSheet() so new tabs inherit headers, dropdowns & theme
   let sheet = (typeof getOrCreateYearSheet === "function")
     ? getOrCreateYearSheet(ss, bookingYear)
     : ss.getSheetByName(bookingYear);
@@ -1152,6 +1145,11 @@ function writeGuestDataRow(mode, payload) {
   if (mode === "EDIT") {
     console.log(`>>> [EDIT SUCCESS] Modifying row [${targetRowNumber}] for Res ID [${currentReservationId}] safely in-place.`);
     sheet.getRange(targetRowNumber, 1, 1, headers.length).setValues([newRow]);
+
+    // ADDED: Re-apply dropdown validations and AirBnb/Personal pill theme after edit
+    if (typeof applyRowThemeFromTemplate === "function") {
+      applyRowThemeFromTemplate(sheet, targetRowNumber, headers.length, newRow, headers);
+    }
   } else {
     let currentSheetData = sheet.getDataRange().getValues();
     let lastRowWithContent = sheet.getLastRow();
@@ -1178,19 +1176,17 @@ function writeGuestDataRow(mode, payload) {
       insertionRowIndex = 1;
     }
 
-    console.log(`>>> [ADD SUCCESS] Inserting ${payload.name} safely after row: [${insertionRowIndex}] in [${bookingYear}]`);
+    const newRowNum = insertionRowIndex + 1;
+    console.log(`>>> [ADD SUCCESS] Inserting ${payload.name} safely at row: [${newRowNum}] in [${bookingYear}]`);
 
-    // CHANGED: Call helper function directly (not sheet.insertFormattedBookingRow)
-    if (typeof insertFormattedBookingRow === "function") {
-      insertFormattedBookingRow(sheet, insertionRowIndex, headers.length, newRow);
-    } else {
-      sheet.insertRowsAfter(insertionRowIndex, 1);
-      const targetRange = sheet.getRange(insertionRowIndex + 1, 1, 1, headers.length);
-      targetRange
-        .setBackground("#ffffff")
-        .setFontWeight("normal")
-        .setFontColor("#000000")
-        .setValues([newRow]);
+    // CHANGED: Use native insertRowsAfter() and preserve template theme without wiping colors
+    sheet.insertRowsAfter(insertionRowIndex, 1);
+    const targetRange = sheet.getRange(newRowNum, 1, 1, headers.length);
+    targetRange.setValues([newRow]);
+
+    // ADDED: Apply dropdown validations and AirBnb/Personal pill theme to new row
+    if (typeof applyRowThemeFromTemplate === "function") {
+      applyRowThemeFromTemplate(sheet, newRowNum, headers.length, newRow, headers);
     }
   }
 
@@ -1223,6 +1219,27 @@ function writeGuestDataRow(mode, payload) {
 
   SpreadsheetApp.flush();
   return "SUCCESS";
+}
+
+function applyRowThemeFromTemplate(sheet, rowNum, colCount, rowValues, headers) {
+  const templateRow = sheet.getLastRow() >= 3 ? (rowNum === 2 ? 3 : 2) : 2;
+  if (templateRow !== rowNum && templateRow <= sheet.getLastRow()) {
+    const src = sheet.getRange(templateRow, 1, 1, colCount);
+    const dst = sheet.getRange(rowNum, 1, 1, colCount);
+    src.copyTo(dst, SpreadsheetApp.CopyPasteType.PASTE_DATA_VALIDATION, false);
+  }
+
+  // Optional: mirror manual pill colors if not driven by Conditional Formatting
+  const sourceIdx = headers.indexOf("AirBnb\\Personal");
+  if (sourceIdx !== -1) {
+    const sourceVal = String(rowValues[sourceIdx] || "").toLowerCase();
+    const cell = sheet.getRange(rowNum, sourceIdx + 1);
+    if (sourceVal.includes("personal")) {
+      cell.setBackground("#d9ead3").setFontColor("#274e13");
+    } else if (sourceVal.includes("airbnb")) {
+      cell.setBackground("#cfe2f3").setFontColor("#073763");
+    }
+  }
 }
 
 /**
