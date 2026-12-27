@@ -850,7 +850,7 @@ function syncAirbnbEmails(selectedYear) {
           insertionRowIndex = 1;
         }
 
-        bookingSheet.insertRowsAfter(insertionRowIndex, 1);
+        bookingSheet.insertFormattedBookingRow(insertionRowIndex, 1);
 
         const templateRow = insertionRowIndex === 1
           ? (bookingSheet.getLastRow() > 2 ? 3 : 2)
@@ -894,6 +894,34 @@ function syncAirbnbEmails(selectedYear) {
   }
 }
 
+/*Inserting formated rows*/
+function insertFormattedBookingRow(sheet, insertionRowIndex, colCount, newRowData) {
+  sheet.insertRowsAfter(insertionRowIndex, 1);
+  const newRowNum = insertionRowIndex + 1;
+  const targetRange = sheet.getRange(newRowNum, 1, 1, colCount);
+
+  // Prefer an existing data row (row 2 or 3) as format template; avoid row 1 (header)
+  const lastRow = sheet.getLastRow();
+  let styleSourceRow = null;
+  if (insertionRowIndex >= 2 && insertionRowIndex !== newRowNum) {
+    styleSourceRow = insertionRowIndex;
+  } else if (lastRow >= 3) {
+    styleSourceRow = newRowNum === 2 ? 3 : 2;
+  }
+
+  if (styleSourceRow) {
+    sheet.getRange(styleSourceRow, 1, 1, colCount)
+      .copyTo(targetRange, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+  }
+
+  // Force clean non-header data styling so gold header fill never leaks
+  targetRange
+    .setBackground("#ffffff")
+    .setFontWeight("normal")
+    .setFontColor("#000000")
+    .setValues([newRowData]);
+}
+
 /*****************************Modal to ADD\EDIT Guest Details ***********************************/
 function writeGuestDataRow(mode, payload) {
   // --- FIRST-LINE GATEKEEPER VALIDATION ---
@@ -901,11 +929,22 @@ function writeGuestDataRow(mode, payload) {
     throw new Error("Transaction Denied: Check-in Date is a mandatory field and cannot be left blank.");
   }
 
+  // CHANGED: Parse Check-in Date FIRST so we always route to the true booking year sheet
+  const dParsed = parseDateSecurely(payload.checkIn);
+  if (!dParsed) {
+    throw new Error("Transaction Denied: Invalid Date format provided for Check-in Date.");
+  }
+
+  const bookingYear = dParsed.getFullYear().toString();
   const ss = SpreadsheetApp.openById(ID_GUESTS_LIST);
-  let sheet = ss.getSheetByName(payload.year.toString().trim());
+
+  // CHANGED: Reuse getOrCreateYearSheet() so new tabs inherit headers & clean formatting
+  let sheet = (typeof getOrCreateYearSheet === "function")
+    ? getOrCreateYearSheet(ss, bookingYear)
+    : ss.getSheetByName(bookingYear);
 
   if (!sheet) {
-    sheet = ss.insertSheet(payload.year.toString().trim());
+    sheet = ss.insertSheet(bookingYear);
     sheet.appendRow([
       "Month",
       "Name",
@@ -965,21 +1004,12 @@ function writeGuestDataRow(mode, payload) {
     cleanMobile = cleanMobile.substring(2);
   }
 
-  // --- 2. SECURE TIMESTAMP PARSING & UNIFIED STRINGS FORMATION ---
-  let generatedMonthLabel = "January";
-  let standardizedCheckInString = payload.checkIn;
-
+  // --- 2. UNIFIED DATE STRINGS FORMATION ---
   const monthsArray = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
   const shortMonthsArray = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-  const dParsed = parseDateSecurely(payload.checkIn);
-
-  if (!dParsed) {
-    throw new Error("Transaction Denied: Invalid Date format provided for Check-in Date.");
-  }
-
-  generatedMonthLabel = monthsArray[dParsed.getMonth()];
-  standardizedCheckInString = `${shortMonthsArray[dParsed.getMonth()]} ${dParsed.getDate()}, ${dParsed.getFullYear()}`;
+  const generatedMonthLabel = monthsArray[dParsed.getMonth()];
+  const standardizedCheckInString = `${shortMonthsArray[dParsed.getMonth()]} ${dParsed.getDate()}, ${dParsed.getFullYear()}`;
 
   // =========================================================================
   // --- ✨ ANTI-DUPLICATE GUARDRAIL (TEXT-NORMALIZED COMPONENT MATCHING) ---
@@ -1035,7 +1065,6 @@ function writeGuestDataRow(mode, payload) {
       throw new Error("Transaction Aborted: Reservation ID is required for editing.");
     }
 
-    // Strict Search: Find row matching ReservationID ONLY
     for (let i = 1; i < dataRange.length; i++) {
       const sheetResId = dataRange[i][mapping.ReservationID] ? dataRange[i][mapping.ReservationID].toString().trim().toLowerCase() : "";
       if (sheetResId === searchResId) {
@@ -1044,7 +1073,6 @@ function writeGuestDataRow(mode, payload) {
       }
     }
 
-    // Reject edit if Reservation ID was not found in the sheet
     if (isNaN(targetRowNumber) || targetRowNumber < 2) {
       throw new Error(`Transaction Aborted: No existing record found with Reservation ID "${payload.reservationId}".`);
     }
@@ -1131,15 +1159,20 @@ function writeGuestDataRow(mode, payload) {
       insertionRowIndex = 1;
     }
 
-    console.log(`>>> [ADD SUCCESS] Inserting ${payload.name} safely after row: [${insertionRowIndex}]`);
-    sheet.insertRowsAfter(insertionRowIndex, 1);
+    console.log(`>>> [ADD SUCCESS] Inserting ${payload.name} safely after row: [${insertionRowIndex}] in [${bookingYear}]`);
 
-    let templateRow = (insertionRowIndex === 1) ? 2 : insertionRowIndex;
-    let templateRange = sheet.getRange(templateRow, 1, 1, headers.length);
-    let targetRange = sheet.getRange(insertionRowIndex + 1, 1, 1, headers.length);
-
-    templateRange.copyTo(targetRange, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
-    targetRange.setValues([newRow]);
+    // CHANGED: Call helper function directly (not sheet.insertFormattedBookingRow)
+    if (typeof insertFormattedBookingRow === "function") {
+      insertFormattedBookingRow(sheet, insertionRowIndex, headers.length, newRow);
+    } else {
+      sheet.insertRowsAfter(insertionRowIndex, 1);
+      const targetRange = sheet.getRange(insertionRowIndex + 1, 1, 1, headers.length);
+      targetRange
+        .setBackground("#ffffff")
+        .setFontWeight("normal")
+        .setFontColor("#000000")
+        .setValues([newRow]);
+    }
   }
 
   // =========================================================================
@@ -1159,7 +1192,7 @@ function writeGuestDataRow(mode, payload) {
   }
 
   syncBookingToVinyasaCalendar(
-    currentReservationId, // 🔑 UNIQUE KEY PASSING
+    currentReservationId,
     payload.name,
     dParsed,
     payload.guests,
