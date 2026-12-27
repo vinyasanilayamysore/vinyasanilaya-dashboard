@@ -359,7 +359,16 @@ function getOrCreateYearSheet(ss, yearStr) {
   if (!targetSheet) {
     console.log(`>>> [SYSTEM] Creating new tracking tab for [${cleanYear}]`);
     const allSheets = ss.getSheets();
-    const templateSheet = allSheets.find(s => /^\d{4}$/.test(s.getName().trim())) || allSheets[0];
+
+    const yearSheets = allSheets
+      .filter(s => /^\d{4}$/.test(s.getName().trim()))
+      .sort((a, b) => Number(b.getName().trim()) - Number(a.getName().trim()));
+
+    const currentYearSheet = ss.getSheetByName(new Date().getFullYear().toString());
+    const templateSheet = yearSheets[0] || currentYearSheet || allSheets[0];
+    if (!templateSheet) {
+      throw new Error("No template sheet available to clone.");
+    }
 
     targetSheet = templateSheet.copyTo(ss);
     targetSheet.setName(cleanYear);
@@ -368,6 +377,16 @@ function getOrCreateYearSheet(ss, yearStr) {
     const lastCol = targetSheet.getLastColumn();
     if (lastRow > 1 && lastCol > 0) {
       targetSheet.getRange(2, 1, lastRow - 1, lastCol).clearContent();
+    }
+
+    const maxRows = targetSheet.getMaxRows();
+    const maxCols = targetSheet.getMaxColumns();
+    if (maxRows > 1 && maxCols > 0) {
+      targetSheet
+        .getRange(2, 1, maxRows - 1, maxCols)
+        .setBackground("#ffffff")
+        .setFontWeight("normal")
+        .setFontColor("#000000");
     }
 
     ss.setActiveSheet(targetSheet);
