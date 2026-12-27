@@ -862,7 +862,7 @@ function syncAirbnbEmails(selectedYear) {
         }
 
         // FIXED: Use native insertRowsAfter() instead of non-existent sheet.insertFormattedBookingRow()
-        bookingSheet.insertRowsAfter(insertionRowIndex, 1);
+        bookingSheet.insertFormattedBookingRow(insertionRowIndex, 1);
 
         const newRowNum = insertionRowIndex + 1;
         const targetRange = bookingSheet.getRange(newRowNum, 1, 1, colMap.headers.length);
@@ -1180,7 +1180,7 @@ function writeGuestDataRow(mode, payload) {
     console.log(`>>> [ADD SUCCESS] Inserting ${payload.name} safely at row: [${newRowNum}] in [${bookingYear}]`);
 
     // CHANGED: Use native insertRowsAfter() and preserve template theme without wiping colors
-    sheet.insertRowsAfter(insertionRowIndex, 1);
+    sheet.insertFormattedBookingRow(insertionRowIndex, 1);
     const targetRange = sheet.getRange(newRowNum, 1, 1, headers.length);
     targetRange.setValues([newRow]);
 
