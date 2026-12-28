@@ -905,32 +905,26 @@ function syncAirbnbEmails(selectedYear) {
   }
 }
 
-/*Inserting formated rows*/
-function insertFormattedBookingRow(sheet, insertionRowIndex, colCount, newRowData) {
+/* Inserting formatted rows with theme + dropdowns */
+function insertFormattedBookingRow(sheet, insertionRowIndex, colCount, newRowData, headers) {
   sheet.insertRowsAfter(insertionRowIndex, 1);
   const newRowNum = insertionRowIndex + 1;
   const targetRange = sheet.getRange(newRowNum, 1, 1, colCount);
 
-  // Prefer an existing data row (row 2 or 3) as format template; avoid row 1 (header)
-  const lastRow = sheet.getLastRow();
-  let styleSourceRow = null;
-  if (insertionRowIndex >= 2 && insertionRowIndex !== newRowNum) {
-    styleSourceRow = insertionRowIndex;
-  } else if (lastRow >= 3) {
-    styleSourceRow = newRowNum === 2 ? 3 : 2;
-  }
+  // 1. Write the data first
+  targetRange.setValues([newRowData]);
 
-  if (styleSourceRow) {
-    sheet.getRange(styleSourceRow, 1, 1, colCount)
-      .copyTo(targetRange, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
-  }
-
-  // Force clean non-header data styling so gold header fill never leaks
+  // 2. Strip inherited gold header fill/boldness without forcing solid white
+  // (null lets conditional formatting & column defaults show through)
   targetRange
-    .setBackground("#ffffff")
+    .setBackground(null)
     .setFontWeight("normal")
-    .setFontColor("#000000")
-    .setValues([newRowData]);
+    .setFontColor("#000000");
+
+  // 3. Apply dropdown validations (AirBnb/Personal, Ground/Second) & pill colors
+  if (typeof applyRowThemeFromTemplate === "function" && headers) {
+    applyRowThemeFromTemplate(sheet, newRowNum, colCount, newRowData, headers);
+  }
 }
 
 /*****************************Modal to ADD\EDIT Guest Details ***********************************/
