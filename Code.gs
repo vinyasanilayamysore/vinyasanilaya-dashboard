@@ -999,6 +999,7 @@ function writeGuestDataRow(mode, payload) {
   }
 
   // Parse Check-in Date FIRST so we always route to the true booking year sheet
+  dParsed = parseDateSecurely(payload.checkIn);
   if (!dParsed) {
     throw new Error("Transaction Denied: Invalid Date format provided for Check-in Date.");
   }
