@@ -1237,7 +1237,8 @@ function writeGuestDataRow(mode, payload) {
     console.log(`>>> [ADD SUCCESS] Inserting ${payload.name} safely at row: [${newRowNum}] in [${bookingYear}]`);
 
     // CHANGED: Use native insertRowsAfter() and preserve template theme without wiping colors
-    insertFormattedBookingRow(sheet, insertionRowIndex, headers.length, newRow, headers);
+    //insertFormattedBookingRow(sheet, insertionRowIndex, headers.length, newRow, headers);
+    sheet.insertRowsAfter(insertionRowIndex, 1);
     const targetRange = sheet.getRange(newRowNum, 1, 1, headers.length);
     targetRange.setValues([newRow]);
 
