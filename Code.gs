@@ -911,19 +911,83 @@ function insertFormattedBookingRow(sheet, insertionRowIndex, colCount, newRowDat
   const newRowNum = insertionRowIndex + 1;
   const targetRange = sheet.getRange(newRowNum, 1, 1, colCount);
 
-  // 1. Write the data first
   targetRange.setValues([newRowData]);
 
-  // 2. Strip inherited gold header fill/boldness without forcing solid white
-  // (null lets conditional formatting & column defaults show through)
+  // Clear inherited gold header fill/boldness across the row
   targetRange
     .setBackground(null)
     .setFontWeight("normal")
     .setFontColor("#000000");
 
-  // 3. Apply dropdown validations (AirBnb/Personal, Ground/Second) & pill colors
+  // Restore Column A (Month) cyan tint from an existing data row below
+  const monthCell = sheet.getRange(newRowNum, 1);
+  const headerMonthBg = sheet.getRange(1, 1).getBackground().toLowerCase();
+  let cyanBg = null;
+
+  for (let r = newRowNum + 1; r <= sheet.getMaxRows(); r++) {
+    const candidateBg = sheet.getRange(r, 1).getBackground();
+    if (candidateBg && candidateBg !== "#ffffff" && candidateBg.toLowerCase() !== headerMonthBg) {
+      cyanBg = candidateBg;
+      break;
+    }
+  }
+  if (cyanBg) {
+    monthCell.setBackground(cyanBg);
+  }
+
   if (typeof applyRowThemeFromTemplate === "function" && headers) {
     applyRowThemeFromTemplate(sheet, newRowNum, colCount, newRowData, headers);
+  }
+}
+
+function applyRowThemeFromTemplate(sheet, rowNum, colCount, rowValues, headers) {
+  const norm = h => String(h || "").toLowerCase().replace(/\s+/g, "");
+  const normalizedHeaders = headers.map(norm);
+
+  const sourceIdx = normalizedHeaders.indexOf("airbnb\\personal");
+  const floorIdx = normalizedHeaders.indexOf("floor");
+
+  const findColumnValidation = (colIndexZeroBased, fallbackValues) => {
+    if (colIndexZeroBased === -1) return null;
+    const colNum = colIndexZeroBased + 1;
+    const maxRows = sheet.getMaxRows();
+
+    // Prefer an existing rule in the current sheet (e.g. rows 3+ where chips are visible)
+    const rules = sheet.getRange(2, colNum, Math.max(1, maxRows - 1), 1).getDataValidations();
+    for (let i = 0; i < rules.length; i++) {
+      if (rules[i][0]) return rules[i][0];
+    }
+
+    // Fallback to 2026 sheet
+    const fallbackSheet = sheet.getParent().getSheetByName("2026");
+    if (fallbackSheet && fallbackSheet.getLastRow() >= 2) {
+      const fbRules = fallbackSheet.getRange(2, colNum, fallbackSheet.getLastRow() - 1, 1).getDataValidations();
+      for (let i = 0; i < fbRules.length; i++) {
+        if (fbRules[i][0]) return fbRules[i][0];
+      }
+    }
+
+    return SpreadsheetApp.newDataValidation()
+      .requireValueInList(fallbackValues, true)
+      .setAllowInvalid(false)
+      .build();
+  };
+
+  if (sourceIdx !== -1) {
+    const cell = sheet.getRange(rowNum, sourceIdx + 1);
+    const rule = findColumnValidation(sourceIdx, ["AirBnb", "Personal"]);
+    // Clear manual fill first so dropdown chip rendering isn't masked
+    cell.clearFormat();
+    if (rule) cell.setDataValidation(rule);
+    cell.setValue(rowValues[sourceIdx]);
+  }
+
+  if (floorIdx !== -1) {
+    const cell = sheet.getRange(rowNum, floorIdx + 1);
+    const rule = findColumnValidation(floorIdx, ["Ground", "Second"]);
+    cell.clearFormat();
+    if (rule) cell.setDataValidation(rule);
+    cell.setValue(rowValues[floorIdx]);
   }
 }
 
