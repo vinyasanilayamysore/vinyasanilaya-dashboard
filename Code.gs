@@ -1073,17 +1073,26 @@ function writeGuestDataRow(mode, payload) {
     cleanMobile = cleanMobile.substring(2);
   }
 
-  // --- 2. UNIFIED DATE STRINGS FORMATION ---
+  // --- 2. SECURE TIMESTAMP PARSING & UNIFIED STRINGS FORMATION ---
+  let generatedMonthLabel = "January";
+  let standardizedCheckInString = payload.checkIn;
+
   const monthsArray = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
   const shortMonthsArray = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-  const generatedMonthLabel = monthsArray[dParsed.getMonth()];
-  const standardizedCheckInString = `${shortMonthsArray[dParsed.getMonth()]} ${dParsed.getDate()}, ${dParsed.getFullYear()}`;
+  const dParsed = parseDateSecurely(payload.checkIn);
+
+  if (!dParsed) {
+    throw new Error("Transaction Denied: Invalid Date format provided for Check-in Date.");
+  }
+
+  generatedMonthLabel = monthsArray[dParsed.getMonth()];
+  standardizedCheckInString = `${shortMonthsArray[dParsed.getMonth()]} ${dParsed.getDate()}, ${dParsed.getFullYear()}`;
 
   // =========================================================================
   // --- ✨ ANTI-DUPLICATE GUARDRAIL (TEXT-NORMALIZED COMPONENT MATCHING) ---
   // =========================================================================
-  if (mode !== "EDIT" && mapping.Name !== -1 && mapping.CheckIn !== -1) {
+  if (mode === "ADD" && payload.allowDuplicate !== true && mapping.Name !== -1 && mapping.CheckIn !== -1) {
     const inboundNameClean = payload.name.toString().trim().toLowerCase();
 
     let inboundMatchString = "";
@@ -1112,8 +1121,17 @@ function writeGuestDataRow(mode, payload) {
           const rowMatchString = `${rowYear}-${rowMonth}-${rowDay}`;
 
           if (inboundMatchString === rowMatchString) {
-            console.warn(`>>> [DUPLICATE BLOCKED] Match Found on Row ${i + 1}: ${inboundNameClean} on ${inboundMatchString}`);
-            throw new Error(`Duplicate Entry Blocked: "${payload.name}" is already registered for ${standardizedCheckInString}.`);
+            console.warn(`>>> [DUPLICATE CONFIRMATION REQUIRED] Match Found on Row ${i + 1}: ${inboundNameClean} on ${inboundMatchString}`);
+            return {
+              status: "DUPLICATE",
+              existing: {
+                name: dataRange[i][mapping.Name] || "",
+                checkIn: existingCheckInText,
+                source: mapping.Source !== -1 ? dataRange[i][mapping.Source] || "" : "",
+                floor: mapping.Floor !== -1 ? dataRange[i][mapping.Floor] || "" : "",
+                reservationId: dataRange[i][mapping.ReservationID] || ""
+              }
+            };
           }
         }
       }
@@ -1134,6 +1152,7 @@ function writeGuestDataRow(mode, payload) {
       throw new Error("Transaction Aborted: Reservation ID is required for editing.");
     }
 
+    // Strict Search: Find row matching ReservationID ONLY
     for (let i = 1; i < dataRange.length; i++) {
       const sheetResId = dataRange[i][mapping.ReservationID] ? dataRange[i][mapping.ReservationID].toString().trim().toLowerCase() : "";
       if (sheetResId === searchResId) {
@@ -1142,6 +1161,7 @@ function writeGuestDataRow(mode, payload) {
       }
     }
 
+    // Reject edit if Reservation ID was not found in the sheet
     if (isNaN(targetRowNumber) || targetRowNumber < 2) {
       throw new Error(`Transaction Aborted: No existing record found with Reservation ID "${payload.reservationId}".`);
     }
@@ -1161,10 +1181,17 @@ function writeGuestDataRow(mode, payload) {
   let currentReservationId = "";
   if (mode === "EDIT") {
     currentReservationId = newRow[mapping.ReservationID] ? newRow[mapping.ReservationID].toString().trim() : payload.reservationId;
-  } else if (payload.reservationId && payload.reservationId.toString().trim() !== "") {
-    currentReservationId = payload.reservationId.toString().trim();
   } else {
-    currentReservationId = generateReservationIdHelper(payload.source, dParsed);
+    const existingReservationIds = new Set(
+      dataRange.slice(1)
+        .map(row => String(row[mapping.ReservationID] || "").trim().toUpperCase())
+        .filter(Boolean)
+    );
+    currentReservationId = generateUniqueReservationIdHelper(
+      payload.source,
+      dParsed,
+      existingReservationIds
+    );
   }
   newRow[mapping.ReservationID] = currentReservationId;
 
@@ -1202,11 +1229,6 @@ function writeGuestDataRow(mode, payload) {
   if (mode === "EDIT") {
     console.log(`>>> [EDIT SUCCESS] Modifying row [${targetRowNumber}] for Res ID [${currentReservationId}] safely in-place.`);
     sheet.getRange(targetRowNumber, 1, 1, headers.length).setValues([newRow]);
-
-    // ADDED: Re-apply dropdown validations and AirBnb/Personal pill theme after edit
-    if (typeof applyRowThemeFromTemplate === "function") {
-      applyRowThemeFromTemplate(sheet, targetRowNumber, headers.length, newRow, headers);
-    }
   } else {
     let currentSheetData = sheet.getDataRange().getValues();
     let lastRowWithContent = sheet.getLastRow();
@@ -1233,19 +1255,15 @@ function writeGuestDataRow(mode, payload) {
       insertionRowIndex = 1;
     }
 
-    const newRowNum = insertionRowIndex + 1;
-    console.log(`>>> [ADD SUCCESS] Inserting ${payload.name} safely at row: [${newRowNum}] in [${bookingYear}]`);
-
-    // CHANGED: Use native insertRowsAfter() and preserve template theme without wiping colors
-    //insertFormattedBookingRow(sheet, insertionRowIndex, headers.length, newRow, headers);
+    console.log(`>>> [ADD SUCCESS] Inserting ${payload.name} safely after row: [${insertionRowIndex}]`);
     sheet.insertRowsAfter(insertionRowIndex, 1);
-    const targetRange = sheet.getRange(newRowNum, 1, 1, headers.length);
-    targetRange.setValues([newRow]);
 
-    // ADDED: Apply dropdown validations and AirBnb/Personal pill theme to new row
-    if (typeof applyRowThemeFromTemplate === "function") {
-      applyRowThemeFromTemplate(sheet, newRowNum, headers.length, newRow, headers);
-    }
+    let templateRow = (insertionRowIndex === 1) ? 2 : insertionRowIndex;
+    let templateRange = sheet.getRange(templateRow, 1, 1, headers.length);
+    let targetRange = sheet.getRange(insertionRowIndex + 1, 1, 1, headers.length);
+
+    templateRange.copyTo(targetRange, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+    targetRange.setValues([newRow]);
   }
 
   // =========================================================================
@@ -1265,7 +1283,7 @@ function writeGuestDataRow(mode, payload) {
   }
 
   syncBookingToVinyasaCalendar(
-    currentReservationId,
+    currentReservationId, // 🔑 UNIQUE KEY PASSING
     payload.name,
     dParsed,
     payload.guests,
@@ -1278,6 +1296,7 @@ function writeGuestDataRow(mode, payload) {
   SpreadsheetApp.flush();
   return "SUCCESS";
 }
+
 
 function applyRowThemeFromTemplate(sheet, rowNum, colCount, rowValues, headers) {
   const templateRow = sheet.getLastRow() >= 3 ? (rowNum === 2 ? 3 : 2) : 2;
