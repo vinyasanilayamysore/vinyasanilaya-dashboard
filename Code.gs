@@ -1247,7 +1247,8 @@ function writeGuestDataRow(mode, payload) {
     }
 
     console.log(`>>> [ADD SUCCESS] Inserting ${payload.name} safely after row: [${insertionRowIndex}]`);
-    sheet.insertRowsAfter(insertionRowIndex, 1);
+    //sheet.insertRowsAfter(insertionRowIndex, 1);
+    insertFormattedBookingRow(sheet, insertionRowIndex, headers.length, newRow, headers);
 
     let templateRow = (insertionRowIndex === 1) ? 2 : insertionRowIndex;
     let templateRange = sheet.getRange(templateRow, 1, 1, headers.length);
@@ -1288,6 +1289,45 @@ function writeGuestDataRow(mode, payload) {
   return "SUCCESS";
 }
 
+function insertFormattedBookingRow(sheet, insertionRowIndex, colCount, newRowData, headers) {
+  sheet.insertRowsAfter(insertionRowIndex, 1);
+  const newRowNum = insertionRowIndex + 1;
+  const targetRange = sheet.getRange(newRowNum, 1, 1, colCount);
+
+  // Clear inherited gold header styling
+  targetRange
+    .setBackground(null)
+    .setFontWeight("normal")
+    .setFontColor("#000000");
+
+  // Restore Column A cyan tint from a clean row below if available
+  const headerMonthBg = sheet.getRange(1, 1).getBackground().toLowerCase();
+  for (let r = newRowNum + 1; r <= sheet.getMaxRows(); r++) {
+    const candidateBg = sheet.getRange(r, 1).getBackground();
+    if (candidateBg && candidateBg !== "#ffffff" && candidateBg.toLowerCase() !== headerMonthBg) {
+      sheet.getRange(newRowNum, 1).setBackground(candidateBg);
+      break;
+    }
+  }
+
+  // Copy DataValidation (chip dropdowns) from a row below that already has rules
+  const maxRows = sheet.getMaxRows();
+  for (let col = 1; col <= colCount; col++) {
+    for (let r = newRowNum + 1; r <= maxRows; r++) {
+      const rule = sheet.getRange(r, col).getDataValidation();
+      if (rule) {
+        sheet.getRange(newRowNum, col).setDataValidation(rule);
+        break;
+      }
+    }
+  }
+
+  targetRange.setValues([newRowData]);
+
+  if (typeof applyRowThemeFromTemplate === "function" && headers) {
+    applyRowThemeFromTemplate(sheet, newRowNum, colCount, newRowData, headers);
+  }
+}
 
 function applyRowThemeFromTemplate(sheet, rowNum, colCount, rowValues, headers) {
   const templateRow = sheet.getLastRow() >= 3 ? (rowNum === 2 ? 3 : 2) : 2;
