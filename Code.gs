@@ -1333,6 +1333,22 @@ function generateReservationIdHelper(sourceStr, checkInDate) {
   return `${prefix}-${dateFormatted}-${randomHex}`;
 }
 
+/**
+ * Generates a short reservation ID and retries if it already exists in the sheet.
+ */
+function generateUniqueReservationIdHelper(sourceStr, checkInDate, existingIds) {
+  for (let attempt = 0; attempt < 1000; attempt++) {
+    const candidate = generateReservationIdHelper(sourceStr, checkInDate);
+    const normalizedCandidate = candidate.toUpperCase();
+
+    if (!existingIds.has(normalizedCandidate)) {
+      existingIds.add(normalizedCandidate);
+      return candidate;
+    }
+  }
+
+  throw new Error("Could not generate an unused reservation ID. Please try again.");
+}
 
 /**
  * Cleanly purges an old calendar event across a wide search window if the guest dates change.
