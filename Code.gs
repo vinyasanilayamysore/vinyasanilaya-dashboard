@@ -483,12 +483,13 @@ function syncAirbnbEmails(selectedYear) {
         const subject = message.getSubject();
         const body = message.getPlainBody();
         const combinedTextToAnalyze = `${subject} ${body}`;
+        const lowerText = combinedTextToAnalyze.toLowerCase();
         const msgDate = message.getDate();
 
         // =====================================================================
         // SCENARIO D1: PENDING CHANGE REQUEST ("wants to change")
         // =====================================================================
-        if (combinedTextToAnalyze.includes("wants to change their reservation")) {
+        if (lowerText.includes("wants to change their reservation")) {
           console.log(">>> [ALTERATION REQUEST] Pending request received. Marking email synced until host approves.");
           processedThread = true;
           return;
@@ -497,7 +498,7 @@ function syncAirbnbEmails(selectedYear) {
         // =====================================================================
         // SCENARIO D2: CONFIRMED RESERVATION UPDATE (Dynamic Year Routing)
         // =====================================================================
-        if (combinedTextToAnalyze.includes("reservation updated") || combinedTextToAnalyze.includes("reservation with")) {
+        if (lowerText.includes("reservation updated") || lowerText.includes("reservation with")) {
           console.log(">>> [ALTERATION APPROVED] Processing reservation update email...");
 
           const nameMatch =
@@ -637,7 +638,7 @@ function syncAirbnbEmails(selectedYear) {
         // =====================================================================
         // SCENARIO A: GUEST LEFT A REVIEW (Multi-Year Search)
         // =====================================================================
-        if (combinedTextToAnalyze.toLowerCase().includes("left a") && combinedTextToAnalyze.toLowerCase().includes("review")) {
+        if (lowerText.includes("left a") && lowerText.includes("review")) {
           const reviewMatch = combinedTextToAnalyze.match(/(.+?)\s+left\s+a\s+(\d+)-star\s+review/i);
           if (reviewMatch) {
             const rawName = reviewMatch[1].replace(/canceled:|cancelled:|reservation confirmed\s*-\s*/i, "").trim();
@@ -676,7 +677,7 @@ function syncAirbnbEmails(selectedYear) {
         // =====================================================================
         // SCENARIO B: CANCELLATION NOTICE (Dynamic Year Routing)
         // =====================================================================
-        if (combinedTextToAnalyze.toLowerCase().includes("canceled:") || combinedTextToAnalyze.toLowerCase().includes("cancelled:")) {
+        if (lowerText.includes("canceled:") || lowerText.includes("cancelled:")) {
           const cancelMatch =
             combinedTextToAnalyze.match(/Reservation\s+([A-Z0-9]{10})/i) ||
             combinedTextToAnalyze.match(/code\s+([A-Z0-9]{10})/i);
@@ -803,12 +804,23 @@ function syncAirbnbEmails(selectedYear) {
           body.match(/Confirmation\s*code\s*([A-Z0-9]{10})/i);
         const confirmationCode = codeMatch ? codeMatch[1].trim() : "NOT_FOUND";
 
-        const generatedResId = confirmationCode !== "NOT_FOUND" ? confirmationCode : `HM-${Date.now()}`;
+        const currentSheetData = bookingSheet.getDataRange().getValues();
+
+        const existingReservationIds = new Set(
+          currentSheetData.slice(1)
+            .map(row => colMap.resIdColIdx !== -1 ? String(row[colMap.resIdColIdx] || "").trim().toUpperCase() : "")
+            .filter(Boolean)
+        );
+
+        const generatedResId = confirmationCode !== "NOT_FOUND"
+          ? confirmationCode
+          : (typeof generateUniqueReservationIdHelper === "function"
+              ? generateUniqueReservationIdHelper("AirBnb", incomingCheckInDate, existingReservationIds)
+              : `HM-${Date.now()}`);
+
         const savedComment = confirmationCode !== "NOT_FOUND"
           ? `Code: ${confirmationCode}. Automated Gmail Sync Engine.`
           : "Automated Gmail Sync Engine.";
-
-        const currentSheetData = bookingSheet.getDataRange().getValues();
 
         // Duplicate guard by Reservation ID or (Name + Check-in Date)
         const alreadyExists = currentSheetData.slice(1).some(row => {
@@ -861,16 +873,8 @@ function syncAirbnbEmails(selectedYear) {
           insertionRowIndex = 1;
         }
 
-        // FIXED: Use native insertRowsAfter() instead of non-existent sheet.insertFormattedBookingRow()
+        // Single-helper call: handles insert, gold-bleed strip, cyan Col A tint, chip validations, values & theme
         insertFormattedBookingRow(bookingSheet, insertionRowIndex, colMap.headers.length, newRowData, colMap.headers);
-        const newRowNum = insertionRowIndex + 1;
-        const targetRange = bookingSheet.getRange(newRowNum, 1, 1, colMap.headers.length);
-        targetRange.setValues([newRowData]);
-
-        // Apply dropdown validations and AirBnb/Personal pill theme
-        if (typeof applyRowThemeFromTemplate === "function") {
-          applyRowThemeFromTemplate(bookingSheet, newRowNum, colMap.headers.length, newRowData, colMap.headers);
-        }
 
         syncBookingToVinyasaCalendar(
           generatedResId,
@@ -1328,23 +1332,32 @@ function insertFormattedBookingRow(sheet, insertionRowIndex, colCount, newRowDat
 }
 
 function applyRowThemeFromTemplate(sheet, rowNum, colCount, rowValues, headers) {
-  const templateRow = sheet.getLastRow() >= 3 ? (rowNum === 2 ? 3 : 2) : 2;
-  if (templateRow !== rowNum && templateRow <= sheet.getLastRow()) {
+  if (!sheet || !Array.isArray(headers) || colCount <= 0) return;
+
+  const maxRows = sheet.getMaxRows();
+  if (rowNum < 2 || rowNum > maxRows) return;
+
+  // Pick a donor row that isn't row 1 (header) or rowNum
+  let templateRow = null;
+  if (rowNum > 2) {
+    templateRow = 2;
+  } else if (maxRows >= 3) {
+    templateRow = 3;
+  }
+
+  if (templateRow && templateRow !== rowNum) {
     const src = sheet.getRange(templateRow, 1, 1, colCount);
     const dst = sheet.getRange(rowNum, 1, 1, colCount);
     src.copyTo(dst, SpreadsheetApp.CopyPasteType.PASTE_DATA_VALIDATION, false);
   }
 
-  // Optional: mirror manual pill colors if not driven by Conditional Formatting
-  const sourceIdx = headers.indexOf("AirBnb\\Personal");
-  if (sourceIdx !== -1) {
-    const sourceVal = String(rowValues[sourceIdx] || "").toLowerCase();
-    const cell = sheet.getRange(rowNum, sourceIdx + 1);
-    if (sourceVal.includes("personal")) {
-      cell.setBackground("#d9ead3").setFontColor("#274e13");
-    } else if (sourceVal.includes("airbnb")) {
-      cell.setBackground("#cfe2f3").setFontColor("#073763");
-    }
+  // Keep AirBnb\Personal cell background white/default so native chip styling matches Floor
+  const norm = h => String(h || "").toLowerCase().replace(/\s+/g, "");
+  const sourceIdx = headers.map(norm).indexOf("airbnb\\personal");
+  if (sourceIdx !== -1 && sourceIdx < colCount) {
+    sheet.getRange(rowNum, sourceIdx + 1)
+      .setBackground(null)
+      .setFontColor("#000000");
   }
 }
 
