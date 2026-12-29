@@ -998,8 +998,8 @@ function writeGuestDataRow(mode, payload) {
     throw new Error("Transaction Denied: Check-in Date is a mandatory field and cannot be left blank.");
   }
 
-  // Parse Check-in Date FIRST so we always route to the true booking year sheet
-  dParsed = parseDateSecurely(payload.checkIn);
+  // FIXED: Declared ONCE with `const` so there is no Temporal Dead Zone error
+  const dParsed = parseDateSecurely(payload.checkIn);
   if (!dParsed) {
     throw new Error("Transaction Denied: Invalid Date format provided for Check-in Date.");
   }
@@ -1073,21 +1073,12 @@ function writeGuestDataRow(mode, payload) {
     cleanMobile = cleanMobile.substring(2);
   }
 
-  // --- 2. SECURE TIMESTAMP PARSING & UNIFIED STRINGS FORMATION ---
-  let generatedMonthLabel = "January";
-  let standardizedCheckInString = payload.checkIn;
-
+  // --- 2. UNIFIED DATE STRINGS FORMATION (duplicate `const dParsed` removed) ---
   const monthsArray = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
   const shortMonthsArray = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-  const dParsed = parseDateSecurely(payload.checkIn);
-
-  if (!dParsed) {
-    throw new Error("Transaction Denied: Invalid Date format provided for Check-in Date.");
-  }
-
-  generatedMonthLabel = monthsArray[dParsed.getMonth()];
-  standardizedCheckInString = `${shortMonthsArray[dParsed.getMonth()]} ${dParsed.getDate()}, ${dParsed.getFullYear()}`;
+  const generatedMonthLabel = monthsArray[dParsed.getMonth()];
+  const standardizedCheckInString = `${shortMonthsArray[dParsed.getMonth()]} ${dParsed.getDate()}, ${dParsed.getFullYear()}`;
 
   // =========================================================================
   // --- ✨ ANTI-DUPLICATE GUARDRAIL (TEXT-NORMALIZED COMPONENT MATCHING) ---
@@ -1201,12 +1192,12 @@ function writeGuestDataRow(mode, payload) {
   if (monthColIdx !== -1) newRow[monthColIdx] = generatedMonthLabel;
 
   if (mapping.Source !== -1) {
-    let cleanSource = payload.source.toString().trim().toLowerCase();
+    let cleanSource = (payload.source || "").toString().trim().toLowerCase();
     newRow[mapping.Source] = cleanSource.includes("airbnb") ? "AirBnb" : "Personal";
   }
 
   if (mapping.Floor !== -1) {
-    let cleanFloor = payload.floor.toString().trim().toLowerCase();
+    let cleanFloor = (payload.floor || "").toString().trim().toLowerCase();
     newRow[mapping.Floor] = cleanFloor.includes("second") ? "Second" : "Ground";
   }
 
