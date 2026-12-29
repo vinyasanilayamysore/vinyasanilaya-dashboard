@@ -1294,32 +1294,30 @@ function insertFormattedBookingRow(sheet, insertionRowIndex, colCount, newRowDat
   const newRowNum = insertionRowIndex + 1;
   const targetRange = sheet.getRange(newRowNum, 1, 1, colCount);
 
-  // Clear inherited gold header styling
+  // Batch clear inherited header styling
   targetRange
     .setBackground(null)
     .setFontWeight("normal")
     .setFontColor("#000000");
 
-  // Restore Column A cyan tint from a clean row below if available
-  const headerMonthBg = sheet.getRange(1, 1).getBackground().toLowerCase();
-  for (let r = newRowNum + 1; r <= sheet.getMaxRows(); r++) {
-    const candidateBg = sheet.getRange(r, 1).getBackground();
-    if (candidateBg && candidateBg !== "#ffffff" && candidateBg.toLowerCase() !== headerMonthBg) {
-      sheet.getRange(newRowNum, 1).setBackground(candidateBg);
-      break;
-    }
-  }
-
-  // Copy DataValidation (chip dropdowns) from a row below that already has rules
+  // Single batch read for Column A cyan tint below the inserted row
   const maxRows = sheet.getMaxRows();
-  for (let col = 1; col <= colCount; col++) {
-    for (let r = newRowNum + 1; r <= maxRows; r++) {
-      const rule = sheet.getRange(r, col).getDataValidation();
-      if (rule) {
-        sheet.getRange(newRowNum, col).setDataValidation(rule);
+  if (newRowNum < maxRows) {
+    const rowsBelow = Math.min(maxRows - newRowNum, 50);
+    const headerMonthBg = sheet.getRange(1, 1).getBackground().toLowerCase();
+    const belowBgs = sheet.getRange(newRowNum + 1, 1, rowsBelow, 1).getBackgrounds();
+    for (let i = 0; i < belowBgs.length; i++) {
+      const bg = belowBgs[i][0];
+      if (bg && bg !== "#ffffff" && bg.toLowerCase() !== headerMonthBg) {
+        sheet.getRange(newRowNum, 1).setBackground(bg);
         break;
       }
     }
+
+    // Copy data validations (chips) in one range op from the first row below
+    const donorRow = Math.min(newRowNum + 1, maxRows);
+    sheet.getRange(donorRow, 1, 1, colCount)
+      .copyTo(targetRange, SpreadsheetApp.CopyPasteType.PASTE_DATA_VALIDATION, false);
   }
 
   targetRange.setValues([newRowData]);
