@@ -336,48 +336,64 @@ function processAndFilterData(rawData) {
   });
 
 /**
- * Initializes the dashboard lifecycle. Resolves available year tabs,
- * updates the filter options, and sets the dashboard to the current year.
+ * Re-queries available year sheets from the backend and updates #filterYear.
+ * Preserves the currently selected year (or switches to preferredYear if provided).
  */
-function initializeDashboardLifecycle() {
-    console.log(">>> [BOOT] Querying live database tab names...");
-    
+function refreshYearDropdown(preferredYear, shouldLoadDashboard = false) {
+    console.log(">>> [SYNC/BOOT] Refreshing live database tab names...");
+
+    const yearDropdown = document.getElementById('filterYear');
+    const previouslySelected = yearDropdown ? yearDropdown.value : null;
+
     google.script.run
         .withSuccessHandler(function(config) {
-            const yearDropdown = document.getElementById('filterYear');
             if (!yearDropdown) return;
-            
-            // Clear out any old elements safely
+
             yearDropdown.innerHTML = '';
-            
-            // Populate options dynamically from real Google Sheets structures
+
+            // Pick which year should stay selected:
+            // 1. Explicit preferredYear (e.g., passed after sync)
+            // 2. Previously selected year (if it still exists)
+            // 3. Backend activeYear
+            const targetSelection =
+                (preferredYear && config.years.includes(preferredYear)) ? preferredYear :
+                (previouslySelected && config.years.includes(previouslySelected)) ? previouslySelected :
+                config.activeYear;
+
             config.years.forEach(year => {
                 const option = document.createElement('option');
                 option.value = year;
                 option.innerText = year;
-                
-                // Set active matching selection on initial render state
-                if (year === config.activeYear) {
+                if (year === targetSelection) {
                     option.selected = true;
                 }
                 yearDropdown.appendChild(option);
             });
-            
-            console.log(`>>> [BOOT] Year filters armed: [${config.years.join(', ')}]. Active year defaults to: [${config.activeYear}].`);
-            
-            // Kickstart standard dashboard data fetch using the dynamically evaluated selected year state
-            loadDashboard();
+
+            console.log(`>>> [FILTER] Year filters armed: [${config.years.join(', ')}]. Selected: [${targetSelection}].`);
+
+            if (shouldLoadDashboard) {
+                loadDashboard(true);
+            }
         })
         .withFailureHandler(function(err) {
-            console.error(">>> [BOOT CRASH] System failed to inventory layout years: ", err.message);
-            // Hard fallback if connectivity issues happen on configuration query
-            const yearDropdown = document.getElementById('filterYear');
-            if (yearDropdown) {
-                yearDropdown.innerHTML = `<option value="${new Date().getFullYear()}">${new Date().getFullYear()}</option>`;
+            console.error(">>> [FILTER CRASH] System failed to inventory layout years: ", err.message);
+            if (yearDropdown && yearDropdown.options.length === 0) {
+                const fallbackYear = new Date().getFullYear().toString();
+                yearDropdown.innerHTML = `<option value="${fallbackYear}">${fallbackYear}</option>`;
             }
-            loadDashboard();
+            if (shouldLoadDashboard) {
+                loadDashboard();
+            }
         })
         .getAvailableYearsAndInitialize();
+}
+
+/**
+ * Initial page boot: populate year dropdown and load dashboard data.
+ */
+function initializeDashboardLifecycle() {
+    refreshYearDropdown(null, true);
 }
 
 // Redirect your page initialization anchor to target the new boot method
@@ -1010,8 +1026,9 @@ function triggerAirbnbSync() {
             const successModal = new bootstrap.Modal(document.getElementById('syncResultModal'));
             successModal.show();
             
-            // Refresh dashboard data automatically if your fetch function is named loadDashboard
-            loadDashboard(true); 
+            // 3. Re-query sheet tabs so newly created years (e.g. 2027) appear in #filterYear,
+            // keep the user's current year selected, and force-refresh the dashboard
+            refreshYearDropdown(activeDashboardYear, true);
         })
         .withFailureHandler(function(err) {
             icon.classList.remove('d-none');
@@ -1077,7 +1094,6 @@ if (document.readyState === 'loading') {
 
 /********** Modal to ADD / EDIT Guest Details **********/
 let bootstrapFormModalInstance = null;
-let duplicatePromptDisabledStates = null;
 
 function getModalInstance() {
     const modalEl = document.getElementById('guestFormModal');
@@ -1120,38 +1136,38 @@ function toggleFinancialPanel() {
 }
 
 function calculateTotalBill() {
+    const cleanNum = (el, fallback = 0) => {
+        if (!el) return fallback;
+        const val = parseFloat(String(el.value).replace(/[₹,\s]/g, ''));
+        return Number.isFinite(val) ? val : fallback;
+    };
+
     const sourceElement = document.getElementById('inputSource');
     const source = sourceElement ? sourceElement.value : 'Personal';
-    
+
     const inputAmountEl = document.getElementById('inputAmount');
-    const advancePaid = inputAmountEl ? (parseFloat(inputAmountEl.value) || 0) : 0;
-    
+    const advancePaid = Math.max(0, cleanNum(inputAmountEl, 0));
+
     const totalBillEl = document.getElementById('inputTotalBill');
     const balanceDueEl = document.getElementById('inputBalanceDue');
 
     if (source !== 'Personal') {
-        if (totalBillEl) totalBillEl.value = advancePaid.toFixed(0);
+        if (totalBillEl) totalBillEl.value = Math.round(advancePaid).toString();
         if (balanceDueEl) balanceDueEl.value = "0";
         return;
     }
 
-    // Fixed elements targeting to properly match the form IDs
-    const guestsEl = document.getElementById('inputGuests');
-    const daysEl = document.getElementById('inputDays');
-    const basePriceEl = document.getElementById('inputBasePrice');
-    const extraFeeEl = document.getElementById('inputExtraGuestFee');
+    const totalGuests = Math.max(1, Math.floor(cleanNum(document.getElementById('inputGuests'), 1)));
+    const durationNights = Math.max(1, Math.floor(cleanNum(document.getElementById('inputDays'), 1)));
+    const basePrice = Math.max(0, cleanNum(document.getElementById('inputBasePrice'), 0));
+    const extraFee = Math.max(0, cleanNum(document.getElementById('inputExtraGuestFee'), 0));
 
-    const totalGuests = guestsEl ? (parseInt(guestsEl.value, 10) || 1) : 1;
-    const durationNights = daysEl ? (parseInt(daysEl.value, 10) || 1) : 1;
-    const basePrice = basePriceEl ? (parseFloat(basePriceEl.value) || 0) : 0;
-    const extraFee = extraFeeEl ? (parseFloat(extraFeeEl.value) || 0) : 0;
-    
     const extraGuestsCount = Math.max(0, totalGuests - 1);
     const calculatedTotal = (basePrice + (extraGuestsCount * extraFee)) * durationNights;
-    const balanceDue = calculatedTotal - advancePaid;
+    const balanceDue = Math.max(0, calculatedTotal - advancePaid); // Clamp at 0; remove Math.max if refunds can be negative
 
-    if (totalBillEl) totalBillEl.value = calculatedTotal.toFixed(0);
-    if (balanceDueEl) balanceDueEl.value = balanceDue.toFixed(0);
+    if (totalBillEl) totalBillEl.value = Math.round(calculatedTotal).toString();
+    if (balanceDueEl) balanceDueEl.value = Math.round(balanceDue).toString();
 }
 
 // Ensure event hook evaluates immediately when advance paid fields change
@@ -1223,8 +1239,10 @@ function resetGuestFormAlerts() {
  * Configure UI context for fresh record creation path
  */
 function openAddModal() {
-    resetGuestFormAlerts();
     document.getElementById('guestCrudForm').reset();
+    if (typeof clearBookingFormAlerts === "function") {
+        clearBookingFormAlerts();
+    }
     document.getElementById('formMode').value = "ADD";
     document.getElementById('formRowIndex').value = "";
     document.getElementById('guestFormModalLabel').innerText = "Add New Guest Record";
@@ -1243,6 +1261,47 @@ function openAddModal() {
     toggleFinancialPanel();
     calculateTotalBill();
     getModalInstance().show();
+}
+
+function clearBookingFormAlerts() {
+    if (typeof floorConflictConfirmed !== "undefined") {
+        floorConflictConfirmed = false;
+    }
+
+    const alertBanner = document.getElementById('formAlertContainer');
+    if (alertBanner) {
+        alertBanner.style.display = 'none';
+        alertBanner.replaceChildren();
+    }
+
+    const alertBox = document.getElementById('dateAvailabilityAlert');
+    if (alertBox) {
+        alertBox.className = "mt-1 d-none";
+        alertBox.innerHTML = "";
+        alertBox.style.backgroundColor = "";
+        alertBox.style.color = "";
+        alertBox.dataset.hasConflict = "false";
+        alertBox.dataset.conflictText = "";
+    }
+
+    if (typeof restoreDuplicatePromptFormControls === "function") {
+        restoreDuplicatePromptFormControls();
+    }
+}
+
+let duplicatePromptDisabledStates = [];
+function restoreDuplicatePromptFormControls() {
+    if (!Array.isArray(typeof duplicatePromptDisabledStates !== "undefined" ? duplicatePromptDisabledStates : null)) {
+        return;
+    }
+
+    duplicatePromptDisabledStates.forEach(item => {
+        if (item && item.element) {
+            item.element.disabled = Boolean(item.disabled);
+        }
+    });
+
+    duplicatePromptDisabledStates = [];
 }
 
 /**
@@ -1359,50 +1418,57 @@ function openEditModal(guestObj) {
 /** Handle form data for addition and modify*/
 function handleFormSubmit(e) {
     e.preventDefault();
-    
+
     const alertBanner = document.getElementById('formAlertContainer');
     const nameInput = document.getElementById('inputName');
-     
+
     if (alertBanner) {
         alertBanner.style.display = 'none';
         alertBanner.innerHTML = '';
     }
-    
+
     const checkInInput = document.getElementById('inputCheckIn');
     if (!checkInInput || !checkInInput.value) {
         alert("Please select a valid Check-In Date before submitting.");
         return false;
     }
 
+    // Confirm before booking if same floor already has an overlapping stay
+    const alertBox = document.getElementById('dateAvailabilityAlert');
+    if (alertBox && alertBox.dataset.hasConflict === "true") {
+        const conflictInfo = alertBox.dataset.conflictText || "Another reservation exists on this floor for the selected dates.";
+        const confirmed = confirm(`⚠️ Same-Floor Conflict:\n${conflictInfo}\n\nDo you want to proceed with booking the same floor?`);
+        if (!confirmed) {
+            return false;
+        }
+    }
+
     const mode = document.getElementById('formMode').value;
     const rowIdx = document.getElementById('formRowIndex').value;
-    
-   
+
     const filterYearEl = document.getElementById('filterYear');
     const activeYear = filterYearEl ? filterYearEl.value : new Date().getFullYear().toString();
 
     const sourceVal = document.getElementById('inputSource').value;
     const advancePaidAmt = parseFloat(document.getElementById('inputAmount').value) || 0;
-    
+
     const computedTotalBill = sourceVal === 'Personal' ? (parseFloat(document.getElementById('inputTotalBill').value) || 0) : advancePaidAmt;
     const computedBalanceDue = sourceVal === 'Personal' ? (parseFloat(document.getElementById('inputBalanceDue').value) || 0) : 0;
 
-    // 🔑 EXTRACT RESERVATION ID WITH FALLBACK
     const resIdEl = document.getElementById('inputReservationId');
     let reservationIdVal = resIdEl ? resIdEl.value.trim() : "";
 
-    // Emergency log check if empty during EDIT mode
     if (mode === "EDIT" && !reservationIdVal) {
         console.warn(">>> ⚠️ [FORM SUBMIT] Reservation ID input element missing or empty during EDIT mode!");
     }
 
     const payload = {
         mode: mode,
-        reservationId: reservationIdVal, // 🔑 PASSED TO BACKEND FOR PRECISE MATCHING
+        reservationId: reservationIdVal,
         name: nameInput.value.trim(),
-        mobile: document.getElementById('inputMobile').value.replace(/\s+/g, ''), 
-        guests: parseInt(document.getElementById('inputGuests').value) || 1, 
-        checkIn: checkInInput.value, 
+        mobile: document.getElementById('inputMobile').value.replace(/\s+/g, ''),
+        guests: parseInt(document.getElementById('inputGuests').value) || 1,
+        checkIn: checkInInput.value,
         days: parseInt(document.getElementById('inputDays').value) || 1,
         source: sourceVal,
         floor: document.getElementById('inputFloor').value,
@@ -1410,7 +1476,7 @@ function handleFormSubmit(e) {
         comments: document.getElementById('inputComments').value.trim(),
         year: activeYear,
         rowIndex: rowIdx,
-        
+
         advancePaid: advancePaidAmt,
         totalBill: computedTotalBill,
         balanceDue: computedBalanceDue,
@@ -1423,7 +1489,6 @@ function handleFormSubmit(e) {
 
     submitGuestPayload(payload, false);
 }
-
 /**
  * Submits a guest record and handles an explicit duplicate confirmation retry.
  */
@@ -1449,22 +1514,34 @@ function submitGuestPayload(payload, allowDuplicate) {
             submitBtn.disabled = false;
             submitBtn.innerText = (mode === "EDIT") ? "Update Booking" : "Save Booking";
             getModalInstance().hide();
-            loadDashboard(true); 
+
+            // CHANGED: Refresh #filterYear so a newly created year tab (e.g. 2027) appears and is selected
+            if (typeof refreshYearDropdown === "function") {
+                refreshYearDropdown(targetYear, true);
+            } else {
+            loadDashboard(true);
+            }
         })
         .withFailureHandler(function(err) {
             console.error(">>> ❌ [CRUD TRANSACTION FAILURE] API pipeline execution failed:", err);
-            
+
             submitBtn.disabled = false;
             submitBtn.innerText = (mode === "EDIT") ? "Update Booking" : "Save Booking";
 
             if (err.message && err.message.includes("Duplicate Entry Blocked")) {
-                if (alertBanner) {
-                    alertBanner.textContent = err.message;
-                    alertBanner.style.display = 'block';
+            if (alertBanner) {
+                    alertBanner.innerHTML = `<strong>⚠️ Reservation Conflict:</strong> This guest name is already registered for this date. Please check your duplicates.`;
+                alertBanner.style.display = 'block';
+                    alertBanner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                }
+                
+                if (nameInput) {
+                    nameInput.focus();
+                    nameInput.select();
                 }
             } else {
                 if (alertBanner) {
-                    alertBanner.textContent = `Database Error: ${err.message}`;
+                    alertBanner.innerHTML = `<strong>❌ Database Error:</strong> ${err.message}`;
                     alertBanner.style.display = 'block';
                 }
             }

@@ -348,51 +348,132 @@ function findGuestQIDVerified(whatsappNo) {
   }
 }
 
+/**
+ * Ensures a year tab exists in the spreadsheet, cloning formatting,
+ * dropdown validations, and headers from the most recent 4-digit year sheet.
+ */
+function getOrCreateYearSheet(ss, yearStr) {
+  const cleanYear = String(yearStr).trim();
+  let targetSheet = ss.getSheetByName(cleanYear);
+
+  if (!targetSheet) {
+    console.log(`>>> [SYSTEM] Creating new tracking tab for [${cleanYear}]`);
+    const allSheets = ss.getSheets();
+
+    const yearSheets = allSheets
+      .filter(s => /^\d{4}$/.test(s.getName().trim()))
+      .sort((a, b) => Number(b.getName().trim()) - Number(a.getName().trim()));
+
+    const currentYearSheet = ss.getSheetByName(new Date().getFullYear().toString());
+    const templateSheet = yearSheets[0] || currentYearSheet || allSheets[0];
+    if (!templateSheet) {
+      throw new Error("No template sheet available to clone.");
+    }
+
+    console.log(`>>> [SYSTEM] Cloning template from [${templateSheet.getName()}]`);
+
+    targetSheet = templateSheet.copyTo(ss);
+    targetSheet.setName(cleanYear);
+
+    const lastRow = targetSheet.getLastRow();
+    const lastCol = targetSheet.getLastColumn();
+    if (lastRow > 1 && lastCol > 0) {
+      // Clear only old row values so data validations, dropdown chips, and sheet styling remain
+      targetSheet.getRange(2, 1, lastRow - 1, lastCol).clearContent();
+    }
+
+    ss.setActiveSheet(targetSheet);
+    ss.moveActiveSheet(1);
+    SpreadsheetApp.flush();
+  }
+
+  return targetSheet;
+}
+/**
+ * Helper to resolve column indices dynamically for any target year sheet.
+ */
+function getSheetColumnMap(sheet) {
+  const data = sheet.getDataRange().getValues();
+  const headers = data.find(row => row.includes("Name"));
+  if (!headers) return null;
+
+  return {
+    headers,
+    nameColIdx: headers.indexOf("Name"),
+    checkInColIdx: headers.indexOf("Check-in Date"),
+    amountColIdx: headers.indexOf("Amount"),
+    commentsColIdx: headers.indexOf("Comments"),
+    monthColIdx: headers.indexOf("Month"),
+    daysColIdx: headers.indexOf("Days"),
+    guestsColIdx: headers.indexOf("Guests"),
+    floorColIdx: headers.indexOf("Floor"),
+    platformColIdx: headers.indexOf("AirBnb\\Personal"),
+    ratingsColIdx: headers.indexOf("Customer Ratings") !== -1
+      ? headers.indexOf("Customer Ratings")
+      : headers.indexOf("Ratings"),
+    resIdColIdx: headers.indexOf("Reservation ID") !== -1
+      ? headers.indexOf("Reservation ID")
+      : headers.indexOf("ReservationID")
+  };
+}
+
+/**
+ * Infers the booking year from email text, falling back to email receipt date
+ * (e.g., a Jan booking received in Dec rolls over to next year).
+ */
+function resolveBookingYear(rawDateText, bodyText, messageDate, fallbackYear) {
+  const directYear = rawDateText && rawDateText.match(/\b(20\d{2})\b/);
+  if (directYear) return directYear[1];
+
+  const bodyRangeYear = bodyText && bodyText.match(
+    /([A-Z][a-z]{2}\s+\d{1,2})(?:,\s*\d{4})?\s*-\s*[A-Z][a-z]{2}\s+\d{1,2},\s*(20\d{2})/i
+  );
+  if (bodyRangeYear) return bodyRangeYear[2];
+
+  const checkInNearYear = bodyText && bodyText.match(
+    /Check-in[\s\S]{0,60}?([A-Z][a-z]{2}\s+\d{1,2},?\s*(20\d{2}))/i
+  );
+  if (checkInNearYear) return checkInNearYear[2];
+
+  const msgDate = messageDate instanceof Date ? messageDate : new Date();
+  const baseYear = msgDate.getFullYear();
+  const testDate = new Date(`${rawDateText}, ${baseYear}`);
+
+  if (!isNaN(testDate.getTime()) && testDate.getMonth() < msgDate.getMonth() - 2) {
+    return (baseYear + 1).toString();
+  }
+
+  return fallbackYear || baseYear.toString();
+}
+
 /**** Sync with Airbnb bookings feature - Fresh Confirmations with Daily Timeline Sorting *****/
 function syncAirbnbEmails(selectedYear) {
   try {
     const ss = SpreadsheetApp.openById(ID_GUESTS_LIST);
+    const defaultYear = (selectedYear || new Date().getFullYear()).toString().trim();
 
-    // 1. DYNAMIC YEAR FALLBACK: Use passed year, or calculate current year if empty
-    const targetYear = selectedYear || new Date().getFullYear().toString();
+    // Verify default sheet has a valid header row before starting
+    const defaultSheet = getOrCreateYearSheet(ss, defaultYear);
+    if (!getSheetColumnMap(defaultSheet)) {
+      return `Error: Could not find header row in sheet [${defaultYear}].`;
+    }
 
-    let sheet = ss.getSheetByName(targetYear) || ss.getSheets()[0];
-
-    const data = sheet.getDataRange().getValues();
-    const headers = data.find(row => row.includes("Name"));
-    if (!headers) return "Error: Could not find header row in sheet.";
-
-    // Setup the Gmail Sync tracking label
     const labelName = "Vinyasa-Synced";
-    let syncLabel = GmailApp.getUserLabelByName(labelName) || GmailApp.createLabel(labelName);
+    const syncLabel = GmailApp.getUserLabelByName(labelName) || GmailApp.createLabel(labelName);
 
-    // Dynamic Column Matrix Mapping
-    const nameColIdx = headers.indexOf("Name");
-    const checkInColIdx = headers.indexOf("Check-in Date");
-    const amountColIdx = headers.indexOf("Amount");
-    const commentsColIdx = headers.indexOf("Comments");
-    const monthColIdx = headers.indexOf("Month");
-    const daysColIdx = headers.indexOf("Days");
-    const ratingsColIdx = headers.indexOf("Customer Ratings") !== -1 ? headers.indexOf("Customer Ratings") : headers.indexOf("Ratings");
-
-    // 🔑 INDEX MAPPING FOR RESERVATION ID
-    const resIdColIdx = headers.indexOf("Reservation ID") !== -1 ? headers.indexOf("Reservation ID") : headers.indexOf("ReservationID");
-
-    // --- FULL MONTH NAME DICTIONARY ---
     const monthMap = {
       "jan": "January", "feb": "February", "mar": "March", "apr": "April",
       "may": "May", "jun": "June", "jul": "July", "aug": "August",
       "sep": "September", "oct": "October", "nov": "November", "dec": "December"
     };
 
-    // 🔑 UPDATED QUERY: Included "wants to change" and "Reservation updated"
     const query = `from:automated@airbnb.com ("Reservation confirmed" OR "review" OR "Canceled:" OR "wants to change" OR "Reservation updated") -label:${labelName}`;
     const threads = GmailApp.search(query, 0, 15);
 
     let newBookingsCount = 0;
     let reviewsCount = 0;
     let cancellationCount = 0;
-    let updateCount = 0; // Fixed: Initialized update counter
+    let updateCount = 0;
 
     threads.forEach(thread => {
       const messages = thread.getMessages();
@@ -401,25 +482,27 @@ function syncAirbnbEmails(selectedYear) {
       messages.forEach(message => {
         const subject = message.getSubject();
         const body = message.getPlainBody();
-        const combinedTextToAnalyze = (subject + " " + body);
+        const combinedTextToAnalyze = `${subject} ${body}`;
+        const lowerText = combinedTextToAnalyze.toLowerCase();
+        const msgDate = message.getDate();
 
-        // =========================================================================
+        // =====================================================================
         // SCENARIO D1: PENDING CHANGE REQUEST ("wants to change")
-        // =========================================================================
-        if (combinedTextToAnalyze.includes("wants to change their reservation")) {
-          console.log(`>>> [ALTERATION REQUEST] Pending request received. Marking email synced until host approves.`);
+        // =====================================================================
+        if (lowerText.includes("wants to change their reservation")) {
+          console.log(">>> [ALTERATION REQUEST] Pending request received. Marking email synced until host approves.");
           processedThread = true;
           return;
         }
 
-        // =========================================================================
-        // SCENARIO D2: CONFIRMED RESERVATION UPDATE ("Reservation updated")
-        // =========================================================================
-        if (combinedTextToAnalyze.includes("reservation updated") || combinedTextToAnalyze.includes("reservation with")) {
-          console.log(`>>> [ALTERATION APPROVED] Processing reservation update email...`);
+        // =====================================================================
+        // SCENARIO D2: CONFIRMED RESERVATION UPDATE (Dynamic Year Routing)
+        // =====================================================================
+        if (lowerText.includes("reservation updated") || lowerText.includes("reservation with")) {
+          console.log(">>> [ALTERATION APPROVED] Processing reservation update email...");
 
-          // 1. Extract Guest Name
-          const nameMatch = subject.match(/reservation\s+with\s+(.*?)\s+has\s+been\s+updated/i) ||
+          const nameMatch =
+            subject.match(/reservation\s+with\s+(.*?)\s+has\s+been\s+updated/i) ||
             body.match(/reservation\s+with\s+(.*?)\s+has\s+been\s+updated/i);
           const guestName = nameMatch ? nameMatch[1].trim() : "";
 
@@ -428,22 +511,23 @@ function syncAirbnbEmails(selectedYear) {
             return;
           }
 
-          // 2. Extract New Dates
-          const dateRangeMatch = body.match(/([A-Z][a-z]{2}\s+\d+)(?:,\s*\d{4})?\s*-\s*([A-Z][a-z]{2}\s+\d+),\s*(\d{4})/i);
+          const dateRangeMatch = body.match(
+            /([A-Z][a-z]{2}\s+\d+)(?:,\s*\d{4})?\s*-\s*([A-Z][a-z]{2}\s+\d+),\s*(\d{4})/i
+          );
 
           let newCheckInStr = "";
           let newNights = 0;
           let newCheckInDateObj = null;
+          let updateYear = defaultYear;
 
           if (dateRangeMatch) {
-            const startStr = dateRangeMatch[1].trim(); 
-            const endStr = dateRangeMatch[2].trim();   
-            const yearStr = dateRangeMatch[3].trim();  
+            const startStr = dateRangeMatch[1].trim();
+            const endStr = dateRangeMatch[2].trim();
+            updateYear = dateRangeMatch[3].trim();
 
-            newCheckInStr = `${startStr}, ${yearStr}`;
+            newCheckInStr = `${startStr}, ${updateYear}`;
             newCheckInDateObj = new Date(newCheckInStr);
-
-            const endDateObj = new Date(`${endStr}, ${yearStr}`);
+            const endDateObj = new Date(`${endStr}, ${updateYear}`);
 
             if (!isNaN(newCheckInDateObj.getTime()) && !isNaN(endDateObj.getTime())) {
               const diffTime = Math.abs(endDateObj - newCheckInDateObj);
@@ -451,61 +535,85 @@ function syncAirbnbEmails(selectedYear) {
             }
           }
 
-          // 3. Extract New Amount
-          const amountMatch = body.match(/You earn[\s\S]*?₹?\s*([\d,]+\.?\d*)/i) || body.match(/Total payout[\s\S]*?₹?\s*([\d,]+\.?\d*)/i);
+          const amountMatch =
+            body.match(/You earn[\s\S]*?₹?\s*([\d,]+\.?\d*)/i) ||
+            body.match(/Total payout[\s\S]*?₹?\s*([\d,]+\.?\d*)/i);
           let updatedAmount = null;
           if (amountMatch) {
-            let rawAmt = amountMatch[1].replace(/,/g, "");
-            updatedAmount = Math.round(parseFloat(rawAmt)).toString();
+            updatedAmount = Math.round(parseFloat(amountMatch[1].replace(/,/g, ""))).toString();
           }
 
-          // 4. Locate Existing Booking in Sheet by Guest Name
-          let currentSheetData = sheet.getDataRange().getValues();
+          // Search the booking's target year sheet first, then fall back to defaultYear
+          const candidateYears = Array.from(new Set([updateYear, defaultYear]));
+          let matchedSheet = null;
+          let matchedMap = null;
           let matchedRowIdx = -1;
+          let matchedData = null;
 
-          for (let row = 1; row < currentSheetData.length; row++) {
-            let sheetGuestName = currentSheetData[row][nameColIdx] ? currentSheetData[row][nameColIdx].toString().trim().toLowerCase() : "";
+          for (const yr of candidateYears) {
+            const candidateSheet = ss.getSheetByName(yr);
+            if (!candidateSheet) continue;
+            const colMap = getSheetColumnMap(candidateSheet);
+            if (!colMap || colMap.nameColIdx === -1) continue;
 
-            if (sheetGuestName.includes(guestName.toLowerCase()) || guestName.toLowerCase().includes(sheetGuestName)) {
-              matchedRowIdx = row + 1; // 1-based index
-              break;
+            const sheetData = candidateSheet.getDataRange().getValues();
+            for (let row = 1; row < sheetData.length; row++) {
+              const sheetGuestName = sheetData[row][colMap.nameColIdx]
+                ? sheetData[row][colMap.nameColIdx].toString().trim().toLowerCase()
+                : "";
+              if (
+                sheetGuestName &&
+                (sheetGuestName.includes(guestName.toLowerCase()) ||
+                  guestName.toLowerCase().includes(sheetGuestName))
+              ) {
+                matchedSheet = candidateSheet;
+                matchedMap = colMap;
+                matchedRowIdx = row + 1;
+                matchedData = sheetData;
+                break;
+              }
             }
+            if (matchedRowIdx !== -1) break;
           }
 
-          if (matchedRowIdx !== -1) {
-            console.log(`>>> [ALTERATION SUCCESS] Found existing row ${matchedRowIdx} for ${guestName}. Updating itinerary...`);
+          if (matchedRowIdx !== -1 && matchedSheet && matchedMap) {
+            console.log(`>>> [ALTERATION SUCCESS] Found row ${matchedRowIdx} in [${matchedSheet.getName()}] for ${guestName}.`);
 
-            // Update Check-in Date
-            if (newCheckInStr && checkInColIdx !== -1) {
-              sheet.getRange(matchedRowIdx, checkInColIdx + 1).setValue(newCheckInStr);
+            if (newCheckInStr && matchedMap.checkInColIdx !== -1) {
+              matchedSheet.getRange(matchedRowIdx, matchedMap.checkInColIdx + 1).setValue(newCheckInStr);
 
-              // Update Month Column
-              let rawMonthAbbr = newCheckInStr.split(" ")[0].toLowerCase().replace(/[^a-z]/g, "");
-              let fullMonthName = monthMap[rawMonthAbbr] || newCheckInStr.split(" ")[0];
-              if (monthColIdx !== -1) sheet.getRange(matchedRowIdx, monthColIdx + 1).setValue(fullMonthName);
+              const rawMonthAbbr = newCheckInStr.split(" ")[0].toLowerCase().replace(/[^a-z]/g, "");
+              const fullMonthName = monthMap[rawMonthAbbr] || newCheckInStr.split(" ")[0];
+              if (matchedMap.monthColIdx !== -1) {
+                matchedSheet.getRange(matchedRowIdx, matchedMap.monthColIdx + 1).setValue(fullMonthName);
+              }
             }
 
-            // Update Nights/Days
-            if (newNights > 0 && daysColIdx !== -1) {
-              sheet.getRange(matchedRowIdx, daysColIdx + 1).setValue(newNights);
+            if (newNights > 0 && matchedMap.daysColIdx !== -1) {
+              matchedSheet.getRange(matchedRowIdx, matchedMap.daysColIdx + 1).setValue(newNights);
             }
 
-            // Update Payout Amount
-            if (updatedAmount !== null && amountColIdx !== -1) {
-              sheet.getRange(matchedRowIdx, amountColIdx + 1).setValue(updatedAmount);
+            if (updatedAmount !== null && matchedMap.amountColIdx !== -1) {
+              matchedSheet.getRange(matchedRowIdx, matchedMap.amountColIdx + 1).setValue(updatedAmount);
             }
 
-            // Append comment
-            if (commentsColIdx !== -1) {
-              let existingComment = currentSheetData[matchedRowIdx - 1][commentsColIdx] || "";
-              sheet.getRange(matchedRowIdx, commentsColIdx + 1).setValue(`${existingComment} | Updated via Sync on ${new Date().toLocaleDateString()}`.trim());
+            if (matchedMap.commentsColIdx !== -1) {
+              const existingComment = matchedData[matchedRowIdx - 1][matchedMap.commentsColIdx] || "";
+              matchedSheet
+                .getRange(matchedRowIdx, matchedMap.commentsColIdx + 1)
+                .setValue(`${existingComment} | Updated via Sync on ${new Date().toLocaleDateString()}`.trim());
             }
 
-            // 5. Update Calendar Entry (Fixed Parameter Signature: Passed reservationId first)
             if (newCheckInDateObj && newNights > 0) {
-              let guestCount = currentSheetData[matchedRowIdx - 1][headers.indexOf("Guests")] || 1;
-              let floorVal = currentSheetData[matchedRowIdx - 1][headers.indexOf("Floor")] || "Ground";
-              let existingResId = (resIdColIdx !== -1) ? currentSheetData[matchedRowIdx - 1][resIdColIdx] : `HM-${Date.now()}`;
+              const guestCount = matchedMap.guestsColIdx !== -1
+                ? matchedData[matchedRowIdx - 1][matchedMap.guestsColIdx] || 1
+                : 1;
+              const floorVal = matchedMap.floorColIdx !== -1
+                ? matchedData[matchedRowIdx - 1][matchedMap.floorColIdx] || "Ground"
+                : "Ground";
+              const existingResId = matchedMap.resIdColIdx !== -1
+                ? matchedData[matchedRowIdx - 1][matchedMap.resIdColIdx]
+                : `HM-${Date.now()}`;
 
               syncBookingToVinyasaCalendar(
                 existingResId,
@@ -522,63 +630,69 @@ function syncAirbnbEmails(selectedYear) {
             updateCount++;
             processedThread = true;
           } else {
-            console.warn(`>>> [ALTERATION WARNING] Received update email for "${guestName}", but no existing row was found in sheet.`);
+            console.warn(`>>> [ALTERATION WARNING] Update for "${guestName}" not found in tabs [${candidateYears.join(", ")}].`);
           }
-
           return;
         }
 
-        // =========================================================================
-        // SCENARIO A: GUEST LEFT A REVIEW
-        // =========================================================================
-        if (combinedTextToAnalyze.toLowerCase().includes("left a") && combinedTextToAnalyze.toLowerCase().includes("review")) {
-          console.log(`>>> [REVIEW TRACE] Processing Review Email`);
-
+        // =====================================================================
+        // SCENARIO A: GUEST LEFT A REVIEW (Multi-Year Search)
+        // =====================================================================
+        if (lowerText.includes("left a") && lowerText.includes("review")) {
           const reviewMatch = combinedTextToAnalyze.match(/(.+?)\s+left\s+a\s+(\d+)-star\s+review/i);
-
           if (reviewMatch) {
-            let rawName = reviewMatch[1].replace(/canceled:|cancelled:|reservation confirmed\s*-\s*/i, "").trim();
+            const rawName = reviewMatch[1].replace(/canceled:|cancelled:|reservation confirmed\s*-\s*/i, "").trim();
             const reviewerShortName = rawName.toLowerCase();
-
-            const numericRating = parseInt(reviewMatch[2].trim());
+            const numericRating = parseInt(reviewMatch[2].trim(), 10);
             const starRating = "⭐".repeat(numericRating);
 
-            let currentSheetData = sheet.getDataRange().getValues();
-            const platformColIdx = headers.indexOf("AirBnb\\Personal");
+            const yearSheets = ss.getSheets().filter(s => /^\d{4}$/.test(s.getName().trim()));
+            let updatedReview = false;
 
-            for (let row = 1; row < currentSheetData.length; row++) {
-              let rawSheetName = currentSheetData[row][nameColIdx] ? currentSheetData[row][nameColIdx].toString() : "";
-              let existingFullName = rawSheetName.trim().toLowerCase();
+            for (const yrSheet of yearSheets) {
+              const colMap = getSheetColumnMap(yrSheet);
+              if (!colMap || colMap.nameColIdx === -1 || colMap.ratingsColIdx === -1) continue;
 
-              let rawPlatform = platformColIdx !== -1 && currentSheetData[row][platformColIdx] ? currentSheetData[row][platformColIdx].toString() : "";
-              let platformType = rawPlatform.trim().toLowerCase();
+              const sheetData = yrSheet.getDataRange().getValues();
+              for (let row = 1; row < sheetData.length; row++) {
+                const existingFullName = (sheetData[row][colMap.nameColIdx] || "").toString().trim().toLowerCase();
+                const platformType = colMap.platformColIdx !== -1
+                  ? (sheetData[row][colMap.platformColIdx] || "").toString().trim().toLowerCase()
+                  : "airbnb";
 
-              let nameMatches = existingFullName.includes(reviewerShortName);
-
-              if (nameMatches && platformType === "airbnb" && ratingsColIdx !== -1) {
-                sheet.getRange(row + 1, ratingsColIdx + 1).setValue(starRating);
-                reviewsCount++;
-                processedThread = true;
-                break;
+                if (existingFullName.includes(reviewerShortName) && platformType === "airbnb") {
+                  yrSheet.getRange(row + 1, colMap.ratingsColIdx + 1).setValue(starRating);
+                  reviewsCount++;
+                  processedThread = true;
+                  updatedReview = true;
+                  break;
+                }
               }
+              if (updatedReview) break;
             }
           }
           return;
         }
 
-        // =========================================================================
-        // SCENARIO B: CANCELLATION NOTICE RECEIVED
-        // =========================================================================
-        if (combinedTextToAnalyze.toLowerCase().includes("canceled:") || combinedTextToAnalyze.toLowerCase().includes("cancelled:")) {
-          const cancelMatch = combinedTextToAnalyze.match(/Reservation\s+([A-Z0-9]{10})/i) || combinedTextToAnalyze.match(/code\s+([A-Z0-9]{10})/i);
-          const dateMatch = subject.match(/for\s+([A-Z][a-z]{2}\s+\d+)/i);
+        // =====================================================================
+        // SCENARIO B: CANCELLATION NOTICE (Dynamic Year Routing)
+        // =====================================================================
+        if (lowerText.includes("canceled:") || lowerText.includes("cancelled:")) {
+          const cancelMatch =
+            combinedTextToAnalyze.match(/Reservation\s+([A-Z0-9]{10})/i) ||
+            combinedTextToAnalyze.match(/code\s+([A-Z0-9]{10})/i);
+          const dateMatch = subject.match(/for\s+([A-Z][a-z]{2}\s+\d{1,2}(?:,\s*\d{4})?)/i);
 
-          let targetYearNum = parseInt(targetYear);
+          const cancelYear = dateMatch
+            ? resolveBookingYear(dateMatch[1].trim(), body, msgDate, defaultYear)
+            : defaultYear;
+          const targetYearNum = parseInt(cancelYear, 10);
+
           let targetMonthNum = -1;
           let targetDayNum = -1;
-
           if (dateMatch) {
-            let emailDateObj = new Date(dateMatch[1].trim() + `, ${targetYear}`);
+            const cleanDate = dateMatch[1].replace(/,?\s*20\d{2}/, "").trim();
+            const emailDateObj = new Date(`${cleanDate}, ${cancelYear}`);
             if (!isNaN(emailDateObj.getTime())) {
               targetMonthNum = emailDateObj.getMonth() + 1;
               targetDayNum = emailDateObj.getDate();
@@ -586,76 +700,86 @@ function syncAirbnbEmails(selectedYear) {
           }
 
           const targetConfirmationCode = cancelMatch ? cancelMatch[1].trim() : "NOT_FOUND";
-          let currentSheetData = sheet.getDataRange().getValues();
-          let matchRowIdx = -1;
+          const candidateYears = Array.from(new Set([cancelYear, defaultYear]));
 
-          for (let row = 1; row < currentSheetData.length; row++) {
-            let commentsValue = commentsColIdx !== -1 && currentSheetData[row][commentsColIdx] ? currentSheetData[row][commentsColIdx].toString() : "";
-            let resIdValue = resIdColIdx !== -1 && currentSheetData[row][resIdColIdx] ? currentSheetData[row][resIdColIdx].toString() : "";
-            let rowCheckInValue = checkInColIdx !== -1 ? currentSheetData[row][checkInColIdx] : null;
+          for (const yr of candidateYears) {
+            const yrSheet = ss.getSheetByName(yr);
+            if (!yrSheet) continue;
 
-            // Strategy 1: Unique Confirmation Code Matching
-            if (targetConfirmationCode !== "NOT_FOUND" && (commentsValue.includes(targetConfirmationCode) || resIdValue.includes(targetConfirmationCode))) {
-              matchRowIdx = row + 1;
-              break;
-            }
+            const colMap = getSheetColumnMap(yrSheet);
+            if (!colMap) continue;
 
-            // Strategy 2: Date Matching Fallback
-            if (targetMonthNum !== -1 && rowCheckInValue) {
-              let rowMonth, rowDay, rowYear;
+            const sheetData = yrSheet.getDataRange().getValues();
+            let matchRowIdx = -1;
 
-              if (rowCheckInValue instanceof Date) {
-                rowMonth = rowCheckInValue.getMonth() + 1;
-                rowDay = rowCheckInValue.getDate();
-                rowYear = rowCheckInValue.getFullYear();
-              } else {
-                let dateParts = rowCheckInValue.toString().trim().split("/");
-                if (dateParts.length === 3) {
-                  rowMonth = parseInt(dateParts[0]);
-                  rowDay = parseInt(dateParts[1]);
-                  rowYear = parseInt(dateParts[2]);
-                }
-              }
+            for (let row = 1; row < sheetData.length; row++) {
+              const commentsValue = colMap.commentsColIdx !== -1 ? (sheetData[row][colMap.commentsColIdx] || "").toString() : "";
+              const resIdValue = colMap.resIdColIdx !== -1 ? (sheetData[row][colMap.resIdColIdx] || "").toString() : "";
+              const rowCheckInValue = colMap.checkInColIdx !== -1 ? sheetData[row][colMap.checkInColIdx] : null;
 
-              if (rowMonth === targetMonthNum && rowDay === targetDayNum && rowYear === targetYearNum) {
+              if (
+                targetConfirmationCode !== "NOT_FOUND" &&
+                (commentsValue.includes(targetConfirmationCode) || resIdValue.includes(targetConfirmationCode))
+              ) {
                 matchRowIdx = row + 1;
                 break;
               }
-            }
-          }
 
-          if (matchRowIdx !== -1) {
-            if (commentsColIdx !== -1) {
-              sheet.getRange(matchRowIdx, commentsColIdx + 1).setValue(`CANCELLED CODE: ${targetConfirmationCode}. Flagged via sync.`);
+              if (targetMonthNum !== -1 && rowCheckInValue) {
+                let rowMonth, rowDay, rowYear;
+                if (rowCheckInValue instanceof Date) {
+                  rowMonth = rowCheckInValue.getMonth() + 1;
+                  rowDay = rowCheckInValue.getDate();
+                  rowYear = rowCheckInValue.getFullYear();
+                } else {
+                  const parsed = new Date(rowCheckInValue.toString().trim());
+                  if (!isNaN(parsed.getTime())) {
+                    rowMonth = parsed.getMonth() + 1;
+                    rowDay = parsed.getDate();
+                    rowYear = parsed.getFullYear();
+                  }
+                }
+
+                if (rowMonth === targetMonthNum && rowDay === targetDayNum && rowYear === targetYearNum) {
+                  matchRowIdx = row + 1;
+                  break;
+                }
+              }
             }
 
-            if (amountColIdx !== -1) {
-              sheet.getRange(matchRowIdx, amountColIdx + 1).setValue("");
+            if (matchRowIdx !== -1) {
+              if (colMap.commentsColIdx !== -1) {
+                yrSheet.getRange(matchRowIdx, colMap.commentsColIdx + 1).setValue(`CANCELLED CODE: ${targetConfirmationCode}. Flagged via sync.`);
+              }
+              if (colMap.amountColIdx !== -1) {
+                yrSheet.getRange(matchRowIdx, colMap.amountColIdx + 1).setValue("");
+              }
+              yrSheet.getRange(matchRowIdx, 1, 1, colMap.headers.length).setFontColor("#e53e3e");
+              cancellationCount++;
+              processedThread = true;
+              break;
             }
-
-            sheet.getRange(matchRowIdx, 1, 1, headers.length).setFontColor("#e53e3e");
-            cancellationCount++;
-            processedThread = true;
           }
           return;
         }
 
-        // =========================================================================
-        // SCENARIO C: RESERVATION CONFIRMED
-        // =========================================================================
+        // =====================================================================
+        // SCENARIO C: RESERVATION CONFIRMED (Dynamic Year Routing)
+        // =====================================================================
         const subjectMatch = subject.match(/Reservation confirmed\s*-\s*(.*?)\s+arrives\s+(.*)/i);
+        if (!subjectMatch) return;
 
-        let guestName = "";
-        let checkInStr = "";
-
-        if (subjectMatch) {
-          guestName = subjectMatch[1].trim();
-          checkInStr = subjectMatch[2].trim() + `, ${targetYear}`;
-        } else {
-          return;
-        }
-
+        const guestName = subjectMatch[1].trim();
         if (!guestName) return;
+
+        const rawArrivalText = subjectMatch[2].trim();
+        const bookingYear = resolveBookingYear(rawArrivalText, body, msgDate, defaultYear);
+        const cleanMonthDay = rawArrivalText.replace(/,?\s*20\d{2}/, "").trim();
+        const checkInStr = `${cleanMonthDay}, ${bookingYear}`;
+
+        const bookingSheet = getOrCreateYearSheet(ss, bookingYear);
+        const colMap = getSheetColumnMap(bookingSheet);
+        if (!colMap) return;
 
         const nightsMatch = body.match(/(\d+)\s*nights\s*room\s*fee/i) || body.match(/(\d+)\s*night/i);
         const nights = nightsMatch ? Number(nightsMatch[1]) : 1;
@@ -663,59 +787,84 @@ function syncAirbnbEmails(selectedYear) {
         const amountMatch = body.match(/You earn[\s\S]*?₹?\s*([\d,]+\.?\d*)/i);
         let finalAmount = "0";
         if (amountMatch) {
-          let rawAmt = amountMatch[1].replace(/,/g, "");
-          finalAmount = Math.round(parseFloat(rawAmt)).toString();
+          finalAmount = Math.round(parseFloat(amountMatch[1].replace(/,/g, ""))).toString();
         }
 
         const guestsMatch = body.match(/(\d+)\s*adult/i) || body.match(/(\d+)\s*guest(?!\s+will)/i);
         const totalGuests = guestsMatch ? Number(guestsMatch[1]) : 1;
 
-        let rawMonthAbbreviation = checkInStr.split(" ")[0].toLowerCase().replace(/[^a-z]/g, "");
-        let fullMonthName = monthMap[rawMonthAbbreviation] || checkInStr.split(" ")[0];
+        const rawMonthAbbr = checkInStr.split(" ")[0].toLowerCase().replace(/[^a-z]/g, "");
+        const fullMonthName = monthMap[rawMonthAbbr] || checkInStr.split(" ")[0];
 
         const incomingCheckInDate = new Date(checkInStr);
         const incomingCheckInTime = !isNaN(incomingCheckInDate.getTime()) ? incomingCheckInDate.getTime() : 0;
 
-        // 🔑 EXTRACT OR GENERATE RESERVATION ID
-        const codeMatch = body.match(/Reservation\s*code\s*([A-Z0-9]{10})/i) || body.match(/Confirmation\s*code\s*([A-Z0-9]{10})/i);
+        const codeMatch =
+          body.match(/Reservation\s*code\s*([A-Z0-9]{10})/i) ||
+          body.match(/Confirmation\s*code\s*([A-Z0-9]{10})/i);
         const confirmationCode = codeMatch ? codeMatch[1].trim() : "NOT_FOUND";
 
-        const generatedResId = (confirmationCode !== "NOT_FOUND") ? confirmationCode : `HM-${Date.now()}`;
-        const savedComment = confirmationCode !== "NOT_FOUND" ? `Code: ${confirmationCode}. Automated Gmail Sync Engine.` : "Automated Gmail Sync Engine.";
+        const currentSheetData = bookingSheet.getDataRange().getValues();
 
-        let newRowData = new Array(headers.length).fill("");
+        const existingReservationIds = new Set(
+          currentSheetData.slice(1)
+            .map(row => colMap.resIdColIdx !== -1 ? String(row[colMap.resIdColIdx] || "").trim().toUpperCase() : "")
+            .filter(Boolean)
+        );
 
-        // POPULATE ROW ARRAY
-        if (resIdColIdx !== -1) newRowData[resIdColIdx] = generatedResId;
-        if (headers.indexOf("Month") !== -1) newRowData[headers.indexOf("Month")] = fullMonthName;
-        if (nameColIdx !== -1) newRowData[nameColIdx] = guestName;
-        if (headers.indexOf("Guests") !== -1) newRowData[headers.indexOf("Guests")] = totalGuests;
-        if (amountColIdx !== -1) newRowData[amountColIdx] = finalAmount;
-        if (checkInColIdx !== -1) newRowData[checkInColIdx] = checkInStr;
-        if (daysColIdx !== -1) newRowData[daysColIdx] = nights;
-        if (headers.indexOf("AirBnb\\Personal") !== -1) newRowData[headers.indexOf("AirBnb\\Personal")] = "AirBnb";
-        if (headers.indexOf("Floor") !== -1) newRowData[headers.indexOf("Floor")] = "Ground";
-        if (commentsColIdx !== -1) newRowData[commentsColIdx] = savedComment;
+        const generatedResId = confirmationCode !== "NOT_FOUND"
+          ? confirmationCode
+          : (typeof generateUniqueReservationIdHelper === "function"
+              ? generateUniqueReservationIdHelper("AirBnb", incomingCheckInDate, existingReservationIds)
+              : `HM-${Date.now()}`);
 
-        let currentSheetData = sheet.getDataRange().getValues();
-        let lastRowWithContent = sheet.getLastRow();
+        const savedComment = confirmationCode !== "NOT_FOUND"
+          ? `Code: ${confirmationCode}. Automated Gmail Sync Engine.`
+          : "Automated Gmail Sync Engine.";
 
+        // Duplicate guard by Reservation ID or (Name + Check-in Date)
+        const alreadyExists = currentSheetData.slice(1).some(row => {
+          const existingId = colMap.resIdColIdx !== -1 ? (row[colMap.resIdColIdx] || "").toString().trim() : "";
+          const existingName = colMap.nameColIdx !== -1 ? (row[colMap.nameColIdx] || "").toString().trim().toLowerCase() : "";
+          const existingDate = colMap.checkInColIdx !== -1 ? (row[colMap.checkInColIdx] || "").toString().trim() : "";
+          return (
+            (confirmationCode !== "NOT_FOUND" && existingId === confirmationCode) ||
+            (existingName === guestName.toLowerCase() && existingDate === checkInStr)
+          );
+        });
+
+        if (alreadyExists) {
+          console.log(`>>> [SKIPPED DUPLICATE] ${guestName} (${checkInStr}) already exists in [${bookingYear}].`);
+          processedThread = true;
+          return;
+        }
+
+        const newRowData = new Array(colMap.headers.length).fill("");
+        if (colMap.resIdColIdx !== -1) newRowData[colMap.resIdColIdx] = generatedResId;
+        if (colMap.monthColIdx !== -1) newRowData[colMap.monthColIdx] = fullMonthName;
+        if (colMap.nameColIdx !== -1) newRowData[colMap.nameColIdx] = guestName;
+        if (colMap.guestsColIdx !== -1) newRowData[colMap.guestsColIdx] = totalGuests;
+        if (colMap.amountColIdx !== -1) newRowData[colMap.amountColIdx] = finalAmount;
+        if (colMap.checkInColIdx !== -1) newRowData[colMap.checkInColIdx] = checkInStr;
+        if (colMap.daysColIdx !== -1) newRowData[colMap.daysColIdx] = nights;
+        if (colMap.platformColIdx !== -1) newRowData[colMap.platformColIdx] = "AirBnb";
+        if (colMap.floorColIdx !== -1) newRowData[colMap.floorColIdx] = "Ground";
+        if (colMap.commentsColIdx !== -1) newRowData[colMap.commentsColIdx] = savedComment;
+
+        const lastRowWithContent = bookingSheet.getLastRow();
         let insertionRowIndex = lastRowWithContent;
         let foundInsertionSpot = false;
 
         for (let i = currentSheetData.length - 1; i >= 1; i--) {
-          let rowCheckInVal = checkInColIdx !== -1 && currentSheetData[i][checkInColIdx] ? currentSheetData[i][checkInColIdx].toString().trim() : "";
-
+          const rowCheckInVal = colMap.checkInColIdx !== -1 && currentSheetData[i][colMap.checkInColIdx]
+            ? currentSheetData[i][colMap.checkInColIdx].toString().trim()
+            : "";
           if (rowCheckInVal) {
-            let rowDate = new Date(rowCheckInVal);
-            let rowDateTime = rowDate.getTime();
-
-            if (!isNaN(rowDateTime)) {
-              if (rowDateTime <= incomingCheckInTime) {
-                insertionRowIndex = i + 1;
-                foundInsertionSpot = true;
-                break;
-              }
+            const rowDateTime = new Date(rowCheckInVal).getTime();
+            if (!isNaN(rowDateTime) && rowDateTime <= incomingCheckInTime) {
+              insertionRowIndex = i + 1;
+              foundInsertionSpot = true;
+              break;
             }
           }
         }
@@ -724,19 +873,9 @@ function syncAirbnbEmails(selectedYear) {
           insertionRowIndex = 1;
         }
 
-        console.log(`>>> [TIMELINE INSERT] Placing ${guestName} (${checkInStr}) directly after row: [${insertionRowIndex}]`);
+        // Single-helper call: handles insert, gold-bleed strip, cyan Col A tint, chip validations, values & theme
+        insertFormattedBookingRow(bookingSheet, insertionRowIndex, colMap.headers.length, newRowData, colMap.headers);
 
-        sheet.insertRowsAfter(insertionRowIndex, 1);
-
-        // Safe row formatting template resolution
-        let templateRow = (insertionRowIndex === 1) ? (sheet.getLastRow() > 2 ? 3 : 2) : insertionRowIndex;
-        let templateRange = sheet.getRange(templateRow, 1, 1, headers.length);
-        let targetRange = sheet.getRange(insertionRowIndex + 1, 1, 1, headers.length);
-
-        templateRange.copyTo(targetRange, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
-        targetRange.setValues([newRowData]);
-
-        // 🔑 CALENDAR SYNC (Fixed Parameter Signature: Passed reservationId first)
         syncBookingToVinyasaCalendar(
           generatedResId,
           guestName,
@@ -750,7 +889,6 @@ function syncAirbnbEmails(selectedYear) {
 
         newBookingsCount++;
         processedThread = true;
-
       });
 
       if (processedThread) {
@@ -771,6 +909,92 @@ function syncAirbnbEmails(selectedYear) {
   }
 }
 
+/* Inserting formatted rows with theme + dropdowns */
+function insertFormattedBookingRow(sheet, insertionRowIndex, colCount, newRowData, headers) {
+  sheet.insertRowsAfter(insertionRowIndex, 1);
+  const newRowNum = insertionRowIndex + 1;
+  const targetRange = sheet.getRange(newRowNum, 1, 1, colCount);
+
+  targetRange.setValues([newRowData]);
+
+  // Clear inherited gold header fill/boldness across the row
+  targetRange
+    .setBackground(null)
+    .setFontWeight("normal")
+    .setFontColor("#000000");
+
+  // Restore Column A (Month) cyan tint from an existing data row below
+  const monthCell = sheet.getRange(newRowNum, 1);
+  const headerMonthBg = sheet.getRange(1, 1).getBackground().toLowerCase();
+  let cyanBg = null;
+
+  for (let r = newRowNum + 1; r <= sheet.getMaxRows(); r++) {
+    const candidateBg = sheet.getRange(r, 1).getBackground();
+    if (candidateBg && candidateBg !== "#ffffff" && candidateBg.toLowerCase() !== headerMonthBg) {
+      cyanBg = candidateBg;
+      break;
+    }
+  }
+  if (cyanBg) {
+    monthCell.setBackground(cyanBg);
+  }
+
+  if (typeof applyRowThemeFromTemplate === "function" && headers) {
+    applyRowThemeFromTemplate(sheet, newRowNum, colCount, newRowData, headers);
+  }
+}
+
+function applyRowThemeFromTemplate(sheet, rowNum, colCount, rowValues, headers) {
+  const norm = h => String(h || "").toLowerCase().replace(/\s+/g, "");
+  const normalizedHeaders = headers.map(norm);
+
+  const sourceIdx = normalizedHeaders.indexOf("airbnb\\personal");
+  const floorIdx = normalizedHeaders.indexOf("floor");
+
+  const findColumnValidation = (colIndexZeroBased, fallbackValues) => {
+    if (colIndexZeroBased === -1) return null;
+    const colNum = colIndexZeroBased + 1;
+    const maxRows = sheet.getMaxRows();
+
+    // Prefer an existing rule in the current sheet (e.g. rows 3+ where chips are visible)
+    const rules = sheet.getRange(2, colNum, Math.max(1, maxRows - 1), 1).getDataValidations();
+    for (let i = 0; i < rules.length; i++) {
+      if (rules[i][0]) return rules[i][0];
+    }
+
+    // Fallback to 2026 sheet
+    const fallbackSheet = sheet.getParent().getSheetByName("2026");
+    if (fallbackSheet && fallbackSheet.getLastRow() >= 2) {
+      const fbRules = fallbackSheet.getRange(2, colNum, fallbackSheet.getLastRow() - 1, 1).getDataValidations();
+      for (let i = 0; i < fbRules.length; i++) {
+        if (fbRules[i][0]) return fbRules[i][0];
+      }
+    }
+
+    return SpreadsheetApp.newDataValidation()
+      .requireValueInList(fallbackValues, true)
+      .setAllowInvalid(false)
+      .build();
+  };
+
+  if (sourceIdx !== -1) {
+    const cell = sheet.getRange(rowNum, sourceIdx + 1);
+    const rule = findColumnValidation(sourceIdx, ["AirBnb", "Personal"]);
+    // Clear manual fill first so dropdown chip rendering isn't masked
+    cell.clearFormat();
+    if (rule) cell.setDataValidation(rule);
+    cell.setValue(rowValues[sourceIdx]);
+  }
+
+  if (floorIdx !== -1) {
+    const cell = sheet.getRange(rowNum, floorIdx + 1);
+    const rule = findColumnValidation(floorIdx, ["Ground", "Second"]);
+    cell.clearFormat();
+    if (rule) cell.setDataValidation(rule);
+    cell.setValue(rowValues[floorIdx]);
+  }
+}
+
 /*****************************Modal to ADD\EDIT Guest Details ***********************************/
 function writeGuestDataRow(mode, payload) {
   // --- FIRST-LINE GATEKEEPER VALIDATION ---
@@ -778,11 +1002,22 @@ function writeGuestDataRow(mode, payload) {
     throw new Error("Transaction Denied: Check-in Date is a mandatory field and cannot be left blank.");
   }
 
+  // FIXED: Declared ONCE with `const` so there is no Temporal Dead Zone error
+  const dParsed = parseDateSecurely(payload.checkIn);
+  if (!dParsed) {
+    throw new Error("Transaction Denied: Invalid Date format provided for Check-in Date.");
+  }
+
+  const bookingYear = dParsed.getFullYear().toString();
   const ss = SpreadsheetApp.openById(ID_GUESTS_LIST);
-  let sheet = ss.getSheetByName(payload.year.toString().trim());
+
+  // Reuse getOrCreateYearSheet() so new tabs inherit headers, dropdowns & theme
+  let sheet = (typeof getOrCreateYearSheet === "function")
+    ? getOrCreateYearSheet(ss, bookingYear)
+    : ss.getSheetByName(bookingYear);
 
   if (!sheet) {
-    sheet = ss.insertSheet(payload.year.toString().trim());
+    sheet = ss.insertSheet(bookingYear);
     sheet.appendRow([
       "Month",
       "Name",
@@ -842,21 +1077,12 @@ function writeGuestDataRow(mode, payload) {
     cleanMobile = cleanMobile.substring(2);
   }
 
-  // --- 2. SECURE TIMESTAMP PARSING & UNIFIED STRINGS FORMATION ---
-  let generatedMonthLabel = "January";
-  let standardizedCheckInString = payload.checkIn;
-
+  // --- 2. UNIFIED DATE STRINGS FORMATION (duplicate `const dParsed` removed) ---
   const monthsArray = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
   const shortMonthsArray = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-  const dParsed = parseDateSecurely(payload.checkIn);
-
-  if (!dParsed) {
-    throw new Error("Transaction Denied: Invalid Date format provided for Check-in Date.");
-  }
-
-  generatedMonthLabel = monthsArray[dParsed.getMonth()];
-  standardizedCheckInString = `${shortMonthsArray[dParsed.getMonth()]} ${dParsed.getDate()}, ${dParsed.getFullYear()}`;
+  const generatedMonthLabel = monthsArray[dParsed.getMonth()];
+  const standardizedCheckInString = `${shortMonthsArray[dParsed.getMonth()]} ${dParsed.getDate()}, ${dParsed.getFullYear()}`;
 
   // =========================================================================
   // --- ✨ ANTI-DUPLICATE GUARDRAIL (TEXT-NORMALIZED COMPONENT MATCHING) ---
@@ -970,12 +1196,12 @@ function writeGuestDataRow(mode, payload) {
   if (monthColIdx !== -1) newRow[monthColIdx] = generatedMonthLabel;
 
   if (mapping.Source !== -1) {
-    let cleanSource = payload.source.toString().trim().toLowerCase();
+    let cleanSource = (payload.source || "").toString().trim().toLowerCase();
     newRow[mapping.Source] = cleanSource.includes("airbnb") ? "AirBnb" : "Personal";
   }
 
   if (mapping.Floor !== -1) {
-    let cleanFloor = payload.floor.toString().trim().toLowerCase();
+    let cleanFloor = (payload.floor || "").toString().trim().toLowerCase();
     newRow[mapping.Floor] = cleanFloor.includes("second") ? "Second" : "Ground";
   }
 
@@ -1025,7 +1251,8 @@ function writeGuestDataRow(mode, payload) {
     }
 
     console.log(`>>> [ADD SUCCESS] Inserting ${payload.name} safely after row: [${insertionRowIndex}]`);
-    sheet.insertRowsAfter(insertionRowIndex, 1);
+    //sheet.insertRowsAfter(insertionRowIndex, 1);
+    insertFormattedBookingRow(sheet, insertionRowIndex, headers.length, newRow, headers);
 
     let templateRow = (insertionRowIndex === 1) ? 2 : insertionRowIndex;
     let templateRange = sheet.getRange(templateRow, 1, 1, headers.length);
@@ -1064,6 +1291,74 @@ function writeGuestDataRow(mode, payload) {
 
   SpreadsheetApp.flush();
   return "SUCCESS";
+}
+
+function insertFormattedBookingRow(sheet, insertionRowIndex, colCount, newRowData, headers) {
+  sheet.insertRowsAfter(insertionRowIndex, 1);
+  const newRowNum = insertionRowIndex + 1;
+  const targetRange = sheet.getRange(newRowNum, 1, 1, colCount);
+
+  // Batch clear inherited header styling
+  targetRange
+    .setBackground(null)
+    .setFontWeight("normal")
+    .setFontColor("#000000");
+
+  // Single batch read for Column A cyan tint below the inserted row
+  const maxRows = sheet.getMaxRows();
+  if (newRowNum < maxRows) {
+    const rowsBelow = Math.min(maxRows - newRowNum, 50);
+    const headerMonthBg = sheet.getRange(1, 1).getBackground().toLowerCase();
+    const belowBgs = sheet.getRange(newRowNum + 1, 1, rowsBelow, 1).getBackgrounds();
+    for (let i = 0; i < belowBgs.length; i++) {
+      const bg = belowBgs[i][0];
+      if (bg && bg !== "#ffffff" && bg.toLowerCase() !== headerMonthBg) {
+        sheet.getRange(newRowNum, 1).setBackground(bg);
+        break;
+      }
+    }
+
+    // Copy data validations (chips) in one range op from the first row below
+    const donorRow = Math.min(newRowNum + 1, maxRows);
+    sheet.getRange(donorRow, 1, 1, colCount)
+      .copyTo(targetRange, SpreadsheetApp.CopyPasteType.PASTE_DATA_VALIDATION, false);
+  }
+
+  targetRange.setValues([newRowData]);
+
+  if (typeof applyRowThemeFromTemplate === "function" && headers) {
+    applyRowThemeFromTemplate(sheet, newRowNum, colCount, newRowData, headers);
+  }
+}
+
+function applyRowThemeFromTemplate(sheet, rowNum, colCount, rowValues, headers) {
+  if (!sheet || !Array.isArray(headers) || colCount <= 0) return;
+
+  const maxRows = sheet.getMaxRows();
+  if (rowNum < 2 || rowNum > maxRows) return;
+
+  // Pick a donor row that isn't row 1 (header) or rowNum
+  let templateRow = null;
+  if (rowNum > 2) {
+    templateRow = 2;
+  } else if (maxRows >= 3) {
+    templateRow = 3;
+  }
+
+  if (templateRow && templateRow !== rowNum) {
+    const src = sheet.getRange(templateRow, 1, 1, colCount);
+    const dst = sheet.getRange(rowNum, 1, 1, colCount);
+    src.copyTo(dst, SpreadsheetApp.CopyPasteType.PASTE_DATA_VALIDATION, false);
+  }
+
+  // Keep AirBnb\Personal cell background white/default so native chip styling matches Floor
+  const norm = h => String(h || "").toLowerCase().replace(/\s+/g, "");
+  const sourceIdx = headers.map(norm).indexOf("airbnb\\personal");
+  if (sourceIdx !== -1 && sourceIdx < colCount) {
+    sheet.getRange(rowNum, sourceIdx + 1)
+      .setBackground(null)
+      .setFontColor("#000000");
+  }
 }
 
 /**
@@ -1105,7 +1400,6 @@ function generateUniqueReservationIdHelper(sourceStr, checkInDate, existingIds) 
 
   throw new Error("Could not generate an unused reservation ID. Please try again.");
 }
-
 
 /**
  * Cleanly purges an old calendar event across a wide search window if the guest dates change.
