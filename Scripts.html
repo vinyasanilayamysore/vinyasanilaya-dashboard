@@ -1240,6 +1240,9 @@ function resetGuestFormAlerts() {
  */
 function openAddModal() {
     document.getElementById('guestCrudForm').reset();
+    if (typeof clearBookingFormAlerts === "function") {
+        clearBookingFormAlerts();
+    }
     document.getElementById('formMode').value = "ADD";
     document.getElementById('formRowIndex').value = "";
     document.getElementById('guestFormModalLabel').innerText = "Add New Guest Record";
@@ -1258,6 +1261,32 @@ function openAddModal() {
     toggleFinancialPanel();
     calculateTotalBill();
     getModalInstance().show();
+}
+
+function clearBookingFormAlerts() {
+    if (typeof floorConflictConfirmed !== "undefined") {
+        floorConflictConfirmed = false;
+    }
+
+    const alertBanner = document.getElementById('formAlertContainer');
+    if (alertBanner) {
+        alertBanner.style.display = 'none';
+        alertBanner.replaceChildren();
+    }
+
+    const alertBox = document.getElementById('dateAvailabilityAlert');
+    if (alertBox) {
+        alertBox.className = "mt-1 d-none";
+        alertBox.innerHTML = "";
+        alertBox.style.backgroundColor = "";
+        alertBox.style.color = "";
+        alertBox.dataset.hasConflict = "false";
+        alertBox.dataset.conflictText = "";
+    }
+
+    if (typeof restoreDuplicatePromptFormControls === "function") {
+        restoreDuplicatePromptFormControls();
+    }
 }
 
 /**
