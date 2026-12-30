@@ -1413,6 +1413,8 @@ document.addEventListener('DOMContentLoaded', function() {
 });
 
 /** Handle form data for addition and modify */
+
+/** Handle form data for addition and modify */
 function handleFormSubmit(e) {
     e.preventDefault();
 
@@ -1421,23 +1423,19 @@ function handleFormSubmit(e) {
 
     if (alertBanner) {
         alertBanner.style.display = 'none';
-        alertBanner.innerHTML = '';
+        alertBanner.replaceChildren();
     }
 
     const checkInInput = document.getElementById('inputCheckIn');
     if (!checkInInput || !checkInInput.value) {
-        alert("Please select a valid Check-In Date before submitting.");
-        return false;
-    }
-
-    // Confirm before booking if same floor already has an overlapping stay
-    const alertBox = document.getElementById('dateAvailabilityAlert');
-    if (alertBox && alertBox.dataset.hasConflict === "true") {
-        const conflictInfo = alertBox.dataset.conflictText || "Another reservation exists on this floor for the selected dates.";
-        const confirmed = confirm(`⚠️ Same-Floor Conflict:\n${conflictInfo}\n\nDo you want to proceed with booking the same floor?`);
-        if (!confirmed) {
-            return false;
+        if (alertBanner) {
+            alertBanner.className = "alert alert-danger p-2 mb-3 small";
+            alertBanner.setAttribute("role", "alert");
+            alertBanner.textContent = "Please select a valid Check-In Date before submitting.";
+            alertBanner.style.display = 'block';
+            alertBanner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         }
+        return false;
     }
 
     const mode = document.getElementById('formMode').value;
@@ -1482,9 +1480,83 @@ function handleFormSubmit(e) {
         extraPaxFee: parseFloat(document.getElementById('inputExtraGuestFee').value) || 0
     };
 
+    // Floating in-form conflict confirmation instead of browser confirm()
+    const alertBox = document.getElementById('dateAvailabilityAlert');
+    const isConfirmed = (typeof floorConflictConfirmed !== "undefined") && floorConflictConfirmed === true;
+    if (alertBox && alertBox.dataset.hasConflict === "true" && !isConfirmed) {
+        const conflictInfo = alertBox.dataset.conflictText || "Another reservation exists on this floor for the selected dates.";
+        if (typeof showFloorConflictConfirmation === "function") {
+            showFloorConflictConfirmation(payload, conflictInfo);
+        }
+        return false;
+    }
+
     console.log(`>>> 🚀 [CRUD DISPATCH] Mode: [${mode}] | Res ID: [${reservationIdVal}] | Year Target: [${activeYear}]`);
 
     submitGuestPayload(payload, false);
+}
+
+
+let floorConflictConfirmed = false;
+
+function resetFloorConflictConfirmation() {
+    floorConflictConfirmed = false;
+}
+
+function showFloorConflictConfirmation(payload, conflictText) {
+    const alertBanner = document.getElementById('formAlertContainer');
+    const form = document.getElementById('guestCrudForm');
+    const submitBtn = document.getElementById('formSubmitBtn');
+    if (!alertBanner || !form) return;
+
+    if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.innerText = (payload.mode === "EDIT") ? "Update Booking" : "Save Booking";
+    }
+
+    alertBanner.replaceChildren();
+    alertBanner.className = "alert alert-warning p-2 mb-3 small";
+    alertBanner.setAttribute("role", "alert");
+    alertBanner.style.display = 'block';
+
+    const title = document.createElement('div');
+    title.className = "fw-semibold";
+    title.textContent = "Same-Floor Conflict Detected";
+    alertBanner.appendChild(title);
+
+    const details = document.createElement('div');
+    details.className = "mt-1";
+    details.textContent = `${conflictText}. Do you want to proceed with booking the same floor?`;
+    alertBanner.appendChild(details);
+
+    const actions = document.createElement('div');
+    actions.className = "d-flex gap-2 mt-2";
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn btn-sm btn-outline-secondary";
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener('click', function() {
+        floorConflictConfirmed = false;
+        alertBanner.style.display = 'none';
+        alertBanner.replaceChildren();
+    });
+
+    const proceedBtn = document.createElement('button');
+    proceedBtn.type = "button";
+    proceedBtn.className = "btn btn-sm btn-warning fw-semibold";
+    proceedBtn.textContent = "Proceed on same floor";
+    proceedBtn.addEventListener('click', function() {
+        floorConflictConfirmed = true;
+        alertBanner.style.display = 'none';
+        alertBanner.replaceChildren();
+        submitGuestPayload(payload, false);
+    });
+
+    actions.appendChild(cancelBtn);
+    actions.appendChild(proceedBtn);
+    alertBanner.appendChild(actions);
+    alertBanner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 /**
