@@ -1374,66 +1374,65 @@ function openEditModal(guestObj) {
 /** Handle form data for addition and modify*/
 function handleFormSubmit(e) {
     e.preventDefault();
-    
-    const submitBtn = document.getElementById('formSubmitBtn');
+
     const alertBanner = document.getElementById('formAlertContainer');
     const nameInput = document.getElementById('inputName');
-     
+
     if (alertBanner) {
         alertBanner.style.display = 'none';
         alertBanner.innerHTML = '';
     }
-    
+
     const checkInInput = document.getElementById('inputCheckIn');
     if (!checkInInput || !checkInInput.value) {
         alert("Please select a valid Check-In Date before submitting.");
         return false;
     }
 
-    submitBtn.disabled = true;
-    submitBtn.innerText = "Processing Booking...";
+    // Confirm before booking if same floor already has an overlapping stay
+    const alertBox = document.getElementById('dateAvailabilityAlert');
+    if (alertBox && alertBox.dataset.hasConflict === "true") {
+        const conflictInfo = alertBox.dataset.conflictText || "Another reservation exists on this floor for the selected dates.";
+        const confirmed = confirm(`⚠️ Same-Floor Conflict:\n${conflictInfo}\n\nDo you want to proceed with booking the same floor?`);
+        if (!confirmed) {
+            return false;
+        }
+    }
 
     const mode = document.getElementById('formMode').value;
     const rowIdx = document.getElementById('formRowIndex').value;
-    
-    // CHANGED: Derive target year from the Check-in Date (YYYY-MM-DD), falling back to #filterYear
-    const checkInValue = checkInInput.value.trim();
-    const parsedCheckInYear = checkInValue.match(/^(\d{4})-/);
+
     const filterYearEl = document.getElementById('filterYear');
-    const targetYear = parsedCheckInYear
-        ? parsedCheckInYear[1]
-        : (filterYearEl ? filterYearEl.value : new Date().getFullYear().toString());
+    const activeYear = filterYearEl ? filterYearEl.value : new Date().getFullYear().toString();
 
     const sourceVal = document.getElementById('inputSource').value;
     const advancePaidAmt = parseFloat(document.getElementById('inputAmount').value) || 0;
-    
+
     const computedTotalBill = sourceVal === 'Personal' ? (parseFloat(document.getElementById('inputTotalBill').value) || 0) : advancePaidAmt;
     const computedBalanceDue = sourceVal === 'Personal' ? (parseFloat(document.getElementById('inputBalanceDue').value) || 0) : 0;
 
-    // 🔑 EXTRACT RESERVATION ID WITH FALLBACK
     const resIdEl = document.getElementById('inputReservationId');
     let reservationIdVal = resIdEl ? resIdEl.value.trim() : "";
 
-    // Emergency log check if empty during EDIT mode
     if (mode === "EDIT" && !reservationIdVal) {
         console.warn(">>> ⚠️ [FORM SUBMIT] Reservation ID input element missing or empty during EDIT mode!");
     }
 
     const payload = {
         mode: mode,
-        reservationId: reservationIdVal, // 🔑 PASSED TO BACKEND FOR PRECISE MATCHING
+        reservationId: reservationIdVal,
         name: nameInput.value.trim(),
-        mobile: document.getElementById('inputMobile').value.replace(/\s+/g, ''), 
-        guests: parseInt(document.getElementById('inputGuests').value) || 1, 
-        checkIn: checkInValue, 
+        mobile: document.getElementById('inputMobile').value.replace(/\s+/g, ''),
+        guests: parseInt(document.getElementById('inputGuests').value) || 1,
+        checkIn: checkInInput.value,
         days: parseInt(document.getElementById('inputDays').value) || 1,
         source: sourceVal,
         floor: document.getElementById('inputFloor').value,
         ratings: document.getElementById('inputRatings').value,
         comments: document.getElementById('inputComments').value.trim(),
-        year: targetYear, // CHANGED: Routes new/edited bookings to the check-in date's year sheet
+        year: activeYear,
         rowIndex: rowIdx,
-        
+
         advancePaid: advancePaidAmt,
         totalBill: computedTotalBill,
         balanceDue: computedBalanceDue,
@@ -1446,7 +1445,6 @@ function handleFormSubmit(e) {
 
     submitGuestPayload(payload, false);
 }
-
 /**
  * Submits a guest record and handles an explicit duplicate confirmation retry.
  */
