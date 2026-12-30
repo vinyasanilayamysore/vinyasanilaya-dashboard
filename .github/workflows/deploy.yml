@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - BugFix-2027
       
 jobs:
   test-stage:
