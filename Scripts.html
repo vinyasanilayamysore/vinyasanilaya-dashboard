@@ -1458,7 +1458,7 @@ function submitGuestPayload(payload, allowDuplicate) {
 
     submitBtn.disabled = true;
     submitBtn.innerText = "Processing Booking...";
-    
+
     google.script.run
         .withSuccessHandler(function(response) {
             if (response && response.status === "DUPLICATE") {
@@ -1477,19 +1477,19 @@ function submitGuestPayload(payload, allowDuplicate) {
             if (typeof refreshYearDropdown === "function") {
                 refreshYearDropdown(targetYear, true);
             } else {
-                loadDashboard(true);
+            loadDashboard(true);
             }
         })
         .withFailureHandler(function(err) {
             console.error(">>> ❌ [CRUD TRANSACTION FAILURE] API pipeline execution failed:", err);
-            
+
             submitBtn.disabled = false;
             submitBtn.innerText = (mode === "EDIT") ? "Update Booking" : "Save Booking";
 
             if (err.message && err.message.includes("Duplicate Entry Blocked")) {
-                if (alertBanner) {
+            if (alertBanner) {
                     alertBanner.innerHTML = `<strong>⚠️ Reservation Conflict:</strong> This guest name is already registered for this date. Please check your duplicates.`;
-                    alertBanner.style.display = 'block';
+                alertBanner.style.display = 'block';
                     alertBanner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                 }
                 
@@ -1504,7 +1504,7 @@ function submitGuestPayload(payload, allowDuplicate) {
                 }
             }
         })
-        .writeGuestDataRow(mode, payload);
+        .writeGuestDataRow(mode, requestPayload);
 }
 
 /**
