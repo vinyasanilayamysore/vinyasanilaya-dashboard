@@ -1289,6 +1289,21 @@ function clearBookingFormAlerts() {
     }
 }
 
+let duplicatePromptDisabledStates = [];
+function restoreDuplicatePromptFormControls() {
+    if (!Array.isArray(typeof duplicatePromptDisabledStates !== "undefined" ? duplicatePromptDisabledStates : null)) {
+        return;
+    }
+
+    duplicatePromptDisabledStates.forEach(item => {
+        if (item && item.element) {
+            item.element.disabled = Boolean(item.disabled);
+        }
+    });
+
+    duplicatePromptDisabledStates = [];
+}
+
 /**
  * Parses and loads database indices cleanly during UI record edit requests
  */
