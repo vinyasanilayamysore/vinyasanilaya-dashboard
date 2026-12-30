@@ -1371,107 +1371,69 @@ function openEditModal(guestObj) {
     getModalInstance().show();
 }
 
-function parseLocalDate(val) {
-    if (!val) return null;
-    if (val instanceof Date && !isNaN(val.getTime())) {
-        return new Date(val.getFullYear(), val.getMonth(), val.getDate());
-    }
-    const s = String(val).trim();
-    const isoMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-    if (isoMatch) {
-        return new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
-    }
-    const d = new Date(s);
-    return isNaN(d.getTime()) ? null : new Date(d.getFullYear(), d.getMonth(), d.getDate());
-}
-
-function clearBookingFormAlerts() {
-    const alertBanner = document.getElementById('formAlertContainer');
-    if (alertBanner) {
-        alertBanner.style.display = 'none';
-        alertBanner.replaceChildren();
-    }
-
-    const alertBox = document.getElementById('dateAvailabilityAlert');
-    if (alertBox) {
-        alertBox.className = "mt-1 d-none";
-        alertBox.innerHTML = "";
-        alertBox.dataset.hasConflict = "false";
-        alertBox.dataset.conflictText = "";
-    }
-
-    if (typeof restoreDuplicatePromptFormControls === "function") {
-        restoreDuplicatePromptFormControls();
-    }
-}
-
-document.addEventListener('DOMContentLoaded', function() {
-    const modalEl = document.getElementById('guestCrudModal') || document.getElementById('guestModal');
-    if (modalEl) {
-        modalEl.addEventListener('hidden.bs.modal', clearBookingFormAlerts);
-    }
-});
-
-/** Handle form data for addition and modify */
-
-/** Handle form data for addition and modify */
+/** Handle form data for addition and modify*/
 function handleFormSubmit(e) {
     e.preventDefault();
-
+    
+    const submitBtn = document.getElementById('formSubmitBtn');
     const alertBanner = document.getElementById('formAlertContainer');
     const nameInput = document.getElementById('inputName');
-
+     
     if (alertBanner) {
         alertBanner.style.display = 'none';
-        alertBanner.replaceChildren();
+        alertBanner.innerHTML = '';
     }
-
+    
     const checkInInput = document.getElementById('inputCheckIn');
     if (!checkInInput || !checkInInput.value) {
-        if (alertBanner) {
-            alertBanner.className = "alert alert-danger p-2 mb-3 small";
-            alertBanner.setAttribute("role", "alert");
-            alertBanner.textContent = "Please select a valid Check-In Date before submitting.";
-            alertBanner.style.display = 'block';
-            alertBanner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        }
+        alert("Please select a valid Check-In Date before submitting.");
         return false;
     }
 
+    submitBtn.disabled = true;
+    submitBtn.innerText = "Processing Booking...";
+
     const mode = document.getElementById('formMode').value;
     const rowIdx = document.getElementById('formRowIndex').value;
-
+    
+    // CHANGED: Derive target year from the Check-in Date (YYYY-MM-DD), falling back to #filterYear
+    const checkInValue = checkInInput.value.trim();
+    const parsedCheckInYear = checkInValue.match(/^(\d{4})-/);
     const filterYearEl = document.getElementById('filterYear');
-    const activeYear = filterYearEl ? filterYearEl.value : new Date().getFullYear().toString();
+    const targetYear = parsedCheckInYear
+        ? parsedCheckInYear[1]
+        : (filterYearEl ? filterYearEl.value : new Date().getFullYear().toString());
 
     const sourceVal = document.getElementById('inputSource').value;
     const advancePaidAmt = parseFloat(document.getElementById('inputAmount').value) || 0;
-
+    
     const computedTotalBill = sourceVal === 'Personal' ? (parseFloat(document.getElementById('inputTotalBill').value) || 0) : advancePaidAmt;
     const computedBalanceDue = sourceVal === 'Personal' ? (parseFloat(document.getElementById('inputBalanceDue').value) || 0) : 0;
 
+    // 🔑 EXTRACT RESERVATION ID WITH FALLBACK
     const resIdEl = document.getElementById('inputReservationId');
     let reservationIdVal = resIdEl ? resIdEl.value.trim() : "";
 
+    // Emergency log check if empty during EDIT mode
     if (mode === "EDIT" && !reservationIdVal) {
         console.warn(">>> ⚠️ [FORM SUBMIT] Reservation ID input element missing or empty during EDIT mode!");
     }
 
     const payload = {
         mode: mode,
-        reservationId: reservationIdVal,
+        reservationId: reservationIdVal, // 🔑 PASSED TO BACKEND FOR PRECISE MATCHING
         name: nameInput.value.trim(),
-        mobile: document.getElementById('inputMobile').value.replace(/\s+/g, ''),
-        guests: parseInt(document.getElementById('inputGuests').value) || 1,
-        checkIn: checkInInput.value,
+        mobile: document.getElementById('inputMobile').value.replace(/\s+/g, ''), 
+        guests: parseInt(document.getElementById('inputGuests').value) || 1, 
+        checkIn: checkInValue, 
         days: parseInt(document.getElementById('inputDays').value) || 1,
         source: sourceVal,
         floor: document.getElementById('inputFloor').value,
         ratings: document.getElementById('inputRatings').value,
         comments: document.getElementById('inputComments').value.trim(),
-        year: activeYear,
+        year: targetYear, // CHANGED: Routes new/edited bookings to the check-in date's year sheet
         rowIndex: rowIdx,
-
+        
         advancePaid: advancePaidAmt,
         totalBill: computedTotalBill,
         balanceDue: computedBalanceDue,
@@ -1480,83 +1442,9 @@ function handleFormSubmit(e) {
         extraPaxFee: parseFloat(document.getElementById('inputExtraGuestFee').value) || 0
     };
 
-    // Floating in-form conflict confirmation instead of browser confirm()
-    const alertBox = document.getElementById('dateAvailabilityAlert');
-    const isConfirmed = (typeof floorConflictConfirmed !== "undefined") && floorConflictConfirmed === true;
-    if (alertBox && alertBox.dataset.hasConflict === "true" && !isConfirmed) {
-        const conflictInfo = alertBox.dataset.conflictText || "Another reservation exists on this floor for the selected dates.";
-        if (typeof showFloorConflictConfirmation === "function") {
-            showFloorConflictConfirmation(payload, conflictInfo);
-        }
-        return false;
-    }
-
     console.log(`>>> 🚀 [CRUD DISPATCH] Mode: [${mode}] | Res ID: [${reservationIdVal}] | Year Target: [${activeYear}]`);
 
     submitGuestPayload(payload, false);
-}
-
-
-let floorConflictConfirmed = false;
-
-function resetFloorConflictConfirmation() {
-    floorConflictConfirmed = false;
-}
-
-function showFloorConflictConfirmation(payload, conflictText) {
-    const alertBanner = document.getElementById('formAlertContainer');
-    const form = document.getElementById('guestCrudForm');
-    const submitBtn = document.getElementById('formSubmitBtn');
-    if (!alertBanner || !form) return;
-
-    if (submitBtn) {
-        submitBtn.disabled = false;
-        submitBtn.innerText = (payload.mode === "EDIT") ? "Update Booking" : "Save Booking";
-    }
-
-    alertBanner.replaceChildren();
-    alertBanner.className = "alert alert-warning p-2 mb-3 small";
-    alertBanner.setAttribute("role", "alert");
-    alertBanner.style.display = 'block';
-
-    const title = document.createElement('div');
-    title.className = "fw-semibold";
-    title.textContent = "Same-Floor Conflict Detected";
-    alertBanner.appendChild(title);
-
-    const details = document.createElement('div');
-    details.className = "mt-1";
-    details.textContent = `${conflictText}. Do you want to proceed with booking the same floor?`;
-    alertBanner.appendChild(details);
-
-    const actions = document.createElement('div');
-    actions.className = "d-flex gap-2 mt-2";
-
-    const cancelBtn = document.createElement('button');
-    cancelBtn.type = "button";
-    cancelBtn.className = "btn btn-sm btn-outline-secondary";
-    cancelBtn.textContent = "Cancel";
-    cancelBtn.addEventListener('click', function() {
-        floorConflictConfirmed = false;
-        alertBanner.style.display = 'none';
-        alertBanner.replaceChildren();
-    });
-
-    const proceedBtn = document.createElement('button');
-    proceedBtn.type = "button";
-    proceedBtn.className = "btn btn-sm btn-warning fw-semibold";
-    proceedBtn.textContent = "Proceed on same floor";
-    proceedBtn.addEventListener('click', function() {
-        floorConflictConfirmed = true;
-        alertBanner.style.display = 'none';
-        alertBanner.replaceChildren();
-        submitGuestPayload(payload, false);
-    });
-
-    actions.appendChild(cancelBtn);
-    actions.appendChild(proceedBtn);
-    alertBanner.appendChild(actions);
-    alertBanner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 /**
@@ -1570,7 +1458,7 @@ function submitGuestPayload(payload, allowDuplicate) {
 
     submitBtn.disabled = true;
     submitBtn.innerText = "Processing Booking...";
-
+    
     google.script.run
         .withSuccessHandler(function(response) {
             if (response && response.status === "DUPLICATE") {
@@ -1583,28 +1471,118 @@ function submitGuestPayload(payload, allowDuplicate) {
             console.log(`>>> ✅ [CRUD TRANSACTION SUCCESS] Backend Response: "${response}"`);
             submitBtn.disabled = false;
             submitBtn.innerText = (mode === "EDIT") ? "Update Booking" : "Save Booking";
-            clearBookingFormAlerts();
             getModalInstance().hide();
-            loadDashboard(true);
+
+            // CHANGED: Refresh #filterYear so a newly created year tab (e.g. 2027) appears and is selected
+            if (typeof refreshYearDropdown === "function") {
+                refreshYearDropdown(targetYear, true);
+            } else {
+                loadDashboard(true);
+            }
         })
         .withFailureHandler(function(err) {
             console.error(">>> ❌ [CRUD TRANSACTION FAILURE] API pipeline execution failed:", err);
-
+            
             submitBtn.disabled = false;
             submitBtn.innerText = (mode === "EDIT") ? "Update Booking" : "Save Booking";
 
-            if (alertBanner) {
-                alertBanner.textContent = (err.message && err.message.includes("Duplicate Entry Blocked"))
-                    ? err.message
-                    : `Database Error: ${err.message}`;
-                alertBanner.style.display = 'block';
+            if (err.message && err.message.includes("Duplicate Entry Blocked")) {
+                if (alertBanner) {
+                    alertBanner.innerHTML = `<strong>⚠️ Reservation Conflict:</strong> This guest name is already registered for this date. Please check your duplicates.`;
+                    alertBanner.style.display = 'block';
+                    alertBanner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                }
+                
+                if (nameInput) {
+                    nameInput.focus();
+                    nameInput.select();
+                }
+            } else {
+                if (alertBanner) {
+                    alertBanner.innerHTML = `<strong>❌ Database Error:</strong> ${err.message}`;
+                    alertBanner.style.display = 'block';
+                }
             }
         })
-        .writeGuestDataRow(mode, requestPayload);
+        .writeGuestDataRow(mode, payload);
 }
 
 /**
- * Checks if selected Floor & Check-In Date range collides with existing bookings in cache.
+ * Keeps the form open so the user can either confirm a separate booking or edit/cancel.
+ */
+function showDuplicateBookingConfirmation(payload, existing) {
+    const alertBanner = document.getElementById('formAlertContainer');
+    const form = document.getElementById('guestCrudForm');
+    if (!alertBanner || !form) return;
+
+    restoreDuplicatePromptFormControls();
+    duplicatePromptDisabledStates = Array.from(form.elements).map(element => ({
+        element: element,
+        disabled: element.disabled
+    }));
+    Array.from(form.elements).forEach(element => {
+        if (element.id !== "formSubmitBtn") element.disabled = true;
+    });
+
+    alertBanner.replaceChildren();
+    alertBanner.className = "alert alert-warning p-2 mb-3 small";
+    alertBanner.setAttribute("role", "alert");
+    alertBanner.style.display = 'block';
+
+    const message = document.createElement('div');
+    message.className = "fw-semibold";
+    message.textContent = `A booking for ${existing.name || payload.name} on ${existing.checkIn || payload.checkIn} already exists.`;
+    alertBanner.appendChild(message);
+
+    const detailParts = [];
+    if (existing.floor) detailParts.push(`${existing.floor} floor`);
+    if (existing.source) detailParts.push(existing.source);
+    if (existing.reservationId) detailParts.push(`Reservation ${existing.reservationId}`);
+
+    if (detailParts.length) {
+        const details = document.createElement('div');
+        details.className = "mt-1";
+        details.textContent = `Existing record: ${detailParts.join(" · ")}.`;
+        alertBanner.appendChild(details);
+    }
+
+    const explanation = document.createElement('div');
+    explanation.className = "mt-1";
+    explanation.textContent = "Continue only if this is a separate booking. A new reservation ID will be generated.";
+    alertBanner.appendChild(explanation);
+
+    const actions = document.createElement('div');
+    actions.className = "d-flex gap-2 mt-2";
+
+    const cancelButton = document.createElement('button');
+    cancelButton.type = "button";
+    cancelButton.className = "btn btn-sm btn-outline-secondary";
+    cancelButton.textContent = "Cancel";
+    cancelButton.addEventListener('click', function() {
+        restoreDuplicatePromptFormControls();
+        alertBanner.style.display = 'none';
+        alertBanner.replaceChildren();
+    });
+
+    const continueButton = document.createElement('button');
+    continueButton.type = "button";
+    continueButton.className = "btn btn-sm btn-warning fw-semibold";
+    continueButton.textContent = "Continue as separate booking";
+    continueButton.addEventListener('click', function() {
+        restoreDuplicatePromptFormControls();
+        alertBanner.style.display = 'none';
+        alertBanner.replaceChildren();
+        submitGuestPayload(payload, true);
+    });
+
+    actions.appendChild(cancelButton);
+    actions.appendChild(continueButton);
+    alertBanner.appendChild(actions);
+    alertBanner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+/**
+ * Checks if selected Floor & Check-In Date range collides with existing bookings in cache
  */
 function checkDateAvailability() {
     const alertBox = document.getElementById('dateAvailabilityAlert');
@@ -1617,64 +1595,69 @@ function checkDateAvailability() {
 
     const selectedDateStr = checkInInput.value;
     const selectedFloor = floorInput.value ? floorInput.value.trim().toLowerCase() : "";
-    const numNights = Math.max(1, parseInt(daysInput?.value || "1", 10) || 1);
+    const numNights = parseInt(daysInput?.value || "1", 10);
 
-    alertBox.dataset.hasConflict = "false";
-    alertBox.dataset.conflictText = "";
-
+    // Reset if no date chosen
     if (!selectedDateStr || !selectedFloor) {
         alertBox.className = "mt-1 d-none";
         alertBox.innerHTML = "";
         return;
     }
 
-    const newStart = parseLocalDate(selectedDateStr);
-    if (!newStart) return;
+    // 1. Calculate selected date range bounds
+    const newStart = new Date(selectedDateStr);
+    newStart.setHours(0, 0, 0, 0);
+
     const newEnd = new Date(newStart);
     newEnd.setDate(newEnd.getDate() + numNights);
 
+    // 2. Query cached guest records
     if (!window.dashboardCache || !window.dashboardCache.guests) {
         alertBox.className = "mt-1 d-none";
         return;
     }
 
-    const guests = Array.isArray(window.dashboardCache.guests)
-        ? window.dashboardCache.guests
+    const guests = Array.isArray(window.dashboardCache.guests) 
+        ? window.dashboardCache.guests 
         : Object.values(window.dashboardCache.guests);
 
+    // 3. Look for overlap on the same floor
     let conflictGuest = null;
 
-    for (const g of guests) {
+    for (let g of guests) {
+        // Skip current record when editing an existing guest
         const gResId = (g.ReservationID || g.reservationId || "").toString().trim();
         if (currentResId && gResId === currentResId.toString().trim()) {
             continue;
         }
 
-        const gFloor = (g.Floor || g.floor || "").toString().trim().toLowerCase();
-        if (gFloor !== selectedFloor) {
-            continue;
+        const gFloor = g.Floor ? g.Floor.toString().trim().toLowerCase() : "";
+        if (!gFloor.includes(selectedFloor) && !selectedFloor.includes(gFloor)) {
+            continue; // Different floor, no conflict
         }
 
-        const existStart = parseLocalDate(g.Check_in_Date || g.checkIn || g["Check-in Date"]);
-        if (!existStart) continue;
+        // Parse existing guest stay range
+        if (!g.Check_in_Date) continue;
+        const existStart = new Date(g.Check_in_Date);
+        if (isNaN(existStart.getTime())) continue;
+        existStart.setHours(0, 0, 0, 0);
 
-        const existNights = Math.max(1, parseInt(g.Days || g.Nights || g.days || "1", 10) || 1);
+        const existNights = parseInt(g.Days || g.Nights || "1", 10);
         const existEnd = new Date(existStart);
         existEnd.setDate(existEnd.getDate() + existNights);
 
+        // Date Range Overlap Formula: (StartA < EndB) AND (EndA > StartB)
         if (newStart < existEnd && newEnd > existStart) {
             conflictGuest = g;
-            break;
+            break; // Conflict discovered
         }
     }
 
+    // 4. Render UI status badge
     if (conflictGuest) {
-        const guestName = conflictGuest.Name || conflictGuest.name || "Another Guest";
-        const sourceName = conflictGuest.Source || conflictGuest.source || "Booked";
-        const checkInLabel = conflictGuest.Check_in_Date || selectedDateStr;
-
-        alertBox.dataset.hasConflict = "true";
-        alertBox.dataset.conflictText = `${guestName} (${sourceName}) on ${checkInLabel}`;
+        const guestName = conflictGuest.Name || "Another Guest";
+        const sourceName = conflictGuest.Source || "Booked";
+        
         alertBox.className = "mt-1 alert alert-warning py-1 px-2 mb-0 d-flex align-items-center gap-1 border-0 rounded-3 shadow-sm";
         alertBox.style.fontSize = "11px";
         alertBox.style.backgroundColor = "#fff3cd";
