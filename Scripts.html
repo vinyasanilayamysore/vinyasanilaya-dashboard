@@ -1496,6 +1496,10 @@ function submitGuestPayload(payload, allowDuplicate) {
     const submitBtn = document.getElementById('formSubmitBtn');
     const alertBanner = document.getElementById('formAlertContainer');
     const mode = payload.mode;
+    const targetYear =
+        payload.year ||
+        (document.getElementById('filterYear') && document.getElementById('filterYear').value) ||
+        new Date().getFullYear().toString();
     const requestPayload = Object.assign({}, payload, { allowDuplicate: allowDuplicate });
 
     submitBtn.disabled = true;
@@ -1513,13 +1517,16 @@ function submitGuestPayload(payload, allowDuplicate) {
             console.log(`>>> ✅ [CRUD TRANSACTION SUCCESS] Backend Response: "${response}"`);
             submitBtn.disabled = false;
             submitBtn.innerText = (mode === "EDIT") ? "Update Booking" : "Save Booking";
+
+            if (typeof clearBookingFormAlerts === "function") {
+                clearBookingFormAlerts();
+            }
             getModalInstance().hide();
 
-            // CHANGED: Refresh #filterYear so a newly created year tab (e.g. 2027) appears and is selected
             if (typeof refreshYearDropdown === "function") {
                 refreshYearDropdown(targetYear, true);
-            } else {
-            loadDashboard(true);
+            } else if (typeof loadDashboard === "function") {
+                loadDashboard(true);
             }
         })
         .withFailureHandler(function(err) {
@@ -1528,27 +1535,25 @@ function submitGuestPayload(payload, allowDuplicate) {
             submitBtn.disabled = false;
             submitBtn.innerText = (mode === "EDIT") ? "Update Booking" : "Save Booking";
 
+            const nameInput = document.getElementById('inputName');
             if (err.message && err.message.includes("Duplicate Entry Blocked")) {
-            if (alertBanner) {
+                if (alertBanner) {
                     alertBanner.innerHTML = `<strong>⚠️ Reservation Conflict:</strong> This guest name is already registered for this date. Please check your duplicates.`;
-                alertBanner.style.display = 'block';
+                    alertBanner.style.display = 'block';
                     alertBanner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                 }
-                
+
                 if (nameInput) {
                     nameInput.focus();
                     nameInput.select();
                 }
-            } else {
-                if (alertBanner) {
-                    alertBanner.innerHTML = `<strong>❌ Database Error:</strong> ${err.message}`;
-                    alertBanner.style.display = 'block';
-                }
+            } else if (alertBanner) {
+                alertBanner.innerHTML = `<strong>❌ Database Error:</strong> ${err.message}`;
+                alertBanner.style.display = 'block';
             }
         })
         .writeGuestDataRow(mode, requestPayload);
 }
-
 /**
  * Keeps the form open so the user can either confirm a separate booking or edit/cancel.
  */
